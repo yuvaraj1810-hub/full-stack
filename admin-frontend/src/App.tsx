@@ -151,6 +151,9 @@ export default function App() {
       }
       localStorage.removeItem(ACCESS_KEY)
       localStorage.removeItem(REFRESH_KEY)
+      setEmail('')
+      setPassword('')
+      setShowPassword(false)
       setUser(data.user)
     } catch (err: any) {
       showMsg('err', err.response?.data?.detail || 'Invalid admin email or password.')
@@ -163,6 +166,9 @@ export default function App() {
     await api.post('/auth/logout/', {}).catch(() => {})
     localStorage.removeItem(ACCESS_KEY)
     localStorage.removeItem(REFRESH_KEY)
+    setEmail('')
+    setPassword('')
+    setShowPassword(false)
     setUser(null)
   }
 
@@ -334,6 +340,7 @@ export default function App() {
       <div className="min-h-screen grid place-items-center px-4 py-8">
         <form
           onSubmit={handleLogin}
+          autoComplete="off"
           className="panel w-full max-w-[410px] p-6 sm:p-[34px] shadow-[0_12px_45px_rgba(19,34,66,0.08)]"
         >
           <div className="flex items-center justify-between mb-3">
@@ -357,10 +364,12 @@ export default function App() {
             <span>Admin Email</span>
             <input
               type="email"
+              name="admin-email"
               required
+              autoComplete="off"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@example.com"
+              placeholder="Enter admin email"
               className="input-field text-sm"
             />
           </label>
@@ -369,10 +378,12 @@ export default function App() {
             <span>Password</span>
             <input
               type={showPassword ? 'text' : 'password'}
+              name="admin-password"
               required
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
+              placeholder="Enter password"
               className="input-field text-sm"
             />
           </label>
