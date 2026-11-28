@@ -180,12 +180,20 @@ CSRF_TRUSTED_ORIGINS = [o.strip() for o in CSRF_TRUSTED_ORIGINS if o.strip()]
 # Environment
 ENVIRONMENT = config('ENVIRONMENT', default='development')
 IS_DEVELOPMENT = ENVIRONMENT == 'development'
+FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')
 
 # HttpOnly Auth Cookies & HTTPS Security
+# Only default Secure cookies to True when served over HTTPS (e.g. FRONTEND_URL=https://...),
+# because browsers drop Secure cookies on non-localhost plain HTTP server IPs.
 AUTH_COOKIE_ACCESS = 'cm_access'
 AUTH_COOKIE_REFRESH = 'cm_refresh'
 AUTH_COOKIE_SAMESITE = 'Lax'
-AUTH_COOKIE_SECURE = config('AUTH_COOKIE_SECURE', default=not IS_DEVELOPMENT, cast=bool)
+_auth_cookie_secure_env = config('AUTH_COOKIE_SECURE', default='').strip()
+AUTH_COOKIE_SECURE = (
+    _auth_cookie_secure_env.lower() in ('true', '1', 'yes')
+    if _auth_cookie_secure_env
+    else FRONTEND_URL.startswith('https://')
+)
 
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -197,7 +205,6 @@ CSRF_COOKIE_SECURE = AUTH_COOKIE_SECURE
 # Email / Password Reset
 EMAIL_BACKEND = config('EMAIL_BACKEND', default='django.core.mail.backends.console.EmailBackend')
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='noreply@cloudmart.local')
-FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')
 
 # Disable dev-only payment simulator in production
 UPI_DEV_SIMULATOR_ENABLED = IS_DEVELOPMENT
