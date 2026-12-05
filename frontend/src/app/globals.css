@@ -4,66 +4,72 @@
 
 @layer base {
   :root {
-    --cm-bg: #f5f7fb;
-    --cm-surface: #ffffff;
-    --cm-ink: #132242;
-    --cm-muted: #53637a;
-    --cm-line: #dbe3ef;
-    --cm-blue: #204dd5;
-    --cm-link: #1744c1;
-    --cm-tint: #eaf2ff;
+    --cm-bg: #F7EBDF;
+    --cm-surface: #FFF9F3;
+    --cm-ink: #211914;
+    --cm-muted: #6B5748;
+    --cm-line: #D9C3AE;
+    --cm-blue: #795238;
+    --cm-btn-ink: #FFFFFF;
+    --cm-btn-hover: #66432D;
+    --cm-focus: #795238;
+    --cm-link: #795238;
+    --cm-tint: #EFE0D0;
 
-    --background: 220 33% 97%;
-    --foreground: 221 55% 17%;
-    --card: 0 0% 100%;
-    --card-foreground: 221 55% 17%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 221 55% 17%;
-    --primary: 225 74% 48%;
+    --background: 30 60% 92%;
+    --foreground: 23 25% 10%;
+    --card: 30 100% 98%;
+    --card-foreground: 23 25% 10%;
+    --popover: 30 100% 98%;
+    --popover-foreground: 23 25% 10%;
+    --primary: 24 37% 35%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 217 100% 96%;
-    --secondary-foreground: 224 79% 42%;
-    --muted: 217 100% 96%;
-    --muted-foreground: 215 19% 40%;
-    --accent: 217 100% 96%;
-    --accent-foreground: 224 79% 42%;
+    --secondary: 31 50% 88%;
+    --secondary-foreground: 24 37% 35%;
+    --muted: 31 50% 88%;
+    --muted-foreground: 26 20% 35%;
+    --accent: 31 50% 88%;
+    --accent-foreground: 24 37% 35%;
     --destructive: 0 84.2% 60.2%;
     --destructive-foreground: 210 40% 98%;
-    --border: 216 38% 90%;
-    --input: 216 38% 90%;
-    --ring: 225 74% 48%;
+    --border: 29 36% 77%;
+    --input: 29 36% 77%;
+    --ring: 24 37% 35%;
     --radius: 0.5rem;
   }
 
   .dark {
-    --cm-bg: #101824;
-    --cm-surface: #192637;
-    --cm-ink: #ecf3ff;
-    --cm-muted: #b0bfd2;
-    --cm-line: #38495d;
-    --cm-blue: #204dd5;
-    --cm-link: #adc7ff;
-    --cm-tint: #203452;
+    --cm-bg: #1C1714;
+    --cm-surface: #2A221D;
+    --cm-ink: #F8EEE5;
+    --cm-muted: #CAB8A8;
+    --cm-line: #53443A;
+    --cm-blue: #D8AD85;
+    --cm-btn-ink: #1C1714;
+    --cm-btn-hover: #E6BE99;
+    --cm-focus: #E6BE99;
+    --cm-link: #E6BE99;
+    --cm-tint: #382D26;
 
-    --background: 216 38% 10%;
-    --foreground: 218 100% 96%;
-    --card: 214 38% 16%;
-    --card-foreground: 218 100% 96%;
-    --popover: 214 38% 16%;
-    --popover-foreground: 218 100% 96%;
-    --primary: 225 74% 48%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 216 44% 22%;
-    --secondary-foreground: 221 100% 84%;
-    --muted: 216 44% 22%;
-    --muted-foreground: 214 28% 76%;
-    --accent: 216 44% 22%;
-    --accent-foreground: 221 100% 84%;
+    --background: 23 17% 9%;
+    --foreground: 28 58% 94%;
+    --card: 23 19% 14%;
+    --card-foreground: 28 58% 94%;
+    --popover: 23 19% 14%;
+    --popover-foreground: 28 58% 94%;
+    --primary: 29 52% 68%;
+    --primary-foreground: 23 17% 9%;
+    --secondary: 23 19% 18%;
+    --secondary-foreground: 29 61% 75%;
+    --muted: 23 19% 18%;
+    --muted-foreground: 28 24% 73%;
+    --accent: 23 19% 18%;
+    --accent-foreground: 29 61% 75%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 210 40% 98%;
-    --border: 212 25% 29%;
-    --input: 212 25% 29%;
-    --ring: 221 100% 84%;
+    --border: 24 17% 28%;
+    --input: 24 17% 28%;
+    --ring: 29 61% 75%;
     color-scheme: dark;
   }
 
@@ -91,18 +97,19 @@
   }
 
   :focus-visible {
-    outline: 3px solid #68a1ff;
+    outline: 3px solid var(--cm-focus);
     outline-offset: 2px;
   }
 }
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center border-0 rounded-lg text-white font-semibold py-2.5 px-4 transition-opacity duration-150 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer;
+    @apply inline-flex items-center justify-center border-0 rounded-lg font-semibold py-2.5 px-4 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer;
     background: var(--cm-blue);
+    color: var(--cm-btn-ink);
   }
   .btn-primary:hover:not(:disabled) {
-    opacity: 0.92;
+    background: var(--cm-btn-hover);
   }
   .btn-secondary {
     @apply inline-flex items-center justify-center border-0 rounded-lg font-semibold py-2.5 px-4 transition-opacity duration-150 cursor-pointer;

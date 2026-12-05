@@ -95,7 +95,7 @@ export default function HomePage() {
           aria-label="Featured products slider"
           onMouseEnter={() => setIsPaused(true)}
           onMouseLeave={() => setIsPaused(false)}
-          className="relative bg-[#d5ebff] text-[#132242] rounded-[20px] overflow-hidden mb-7"
+          className="relative bg-[var(--cm-tint)] text-[var(--cm-ink)] rounded-[20px] overflow-hidden mb-7"
         >
           {slideProducts.length > 0 ? (
             <>
@@ -113,13 +113,13 @@ export default function HomePage() {
                       className="w-full shrink-0 grid grid-cols-1 md:grid-cols-2 items-center"
                     >
                       <div className="px-12 py-6 sm:px-14 sm:py-10 lg:px-16 lg:py-12 pb-12 sm:pb-14 min-w-0">
-                        <small className="block text-xs sm:text-sm font-semibold text-[#394d65]">
+                        <small className="block text-xs sm:text-sm font-semibold text-[var(--cm-muted)]">
                           {product.category_name} · {formatINR(price)}
                         </small>
-                        <h1 className="text-[clamp(1.5rem,3.6vw,3rem)] font-extrabold text-[#132242] leading-[1.12] tracking-[-0.035em] my-3 sm:my-4 line-clamp-2">
+                        <h1 className="text-[clamp(1.5rem,3.6vw,3rem)] font-extrabold text-[var(--cm-ink)] leading-[1.12] tracking-[-0.035em] my-3 sm:my-4 line-clamp-2">
                           {product.name}
                         </h1>
-                        <p className="text-[#394d65] text-xs sm:text-base mb-5 sm:mb-6 max-w-md line-clamp-2">
+                        <p className="text-[var(--cm-muted)] text-xs sm:text-base mb-5 sm:mb-6 max-w-md line-clamp-2">
                           {product.description || 'Discover top-rated electronics, apparel, lifestyle essentials and more with instant UPI & COD checkout.'}
                         </p>
                         <Link
@@ -148,7 +148,7 @@ export default function HomePage() {
                     type="button"
                     aria-label="Previous product slide"
                     onClick={handlePrevSlide}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/85 hover:bg-white text-[#132242] shadow-md flex items-center justify-center transition-colors cursor-pointer"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[var(--cm-surface)]/90 hover:bg-[var(--cm-surface)] text-[var(--cm-ink)] shadow-md flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <ChevronLeft size={20} />
                   </button>
@@ -156,7 +156,7 @@ export default function HomePage() {
                     type="button"
                     aria-label="Next product slide"
                     onClick={handleNextSlide}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/85 hover:bg-white text-[#132242] shadow-md flex items-center justify-center transition-colors cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[var(--cm-surface)]/90 hover:bg-[var(--cm-surface)] text-[var(--cm-ink)] shadow-md flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <ChevronRight size={20} />
                   </button>
@@ -171,8 +171,8 @@ export default function HomePage() {
                         onClick={() => setActiveSlide(idx)}
                         className={`h-2 rounded-full transition-all cursor-pointer ${
                           idx === activeSlide
-                            ? 'w-6 bg-[#204dd5]'
-                            : 'w-2 bg-[#132242]/25 hover:bg-[#132242]/50'
+                            ? 'w-6 bg-[var(--cm-blue)]'
+                            : 'w-2 bg-[var(--cm-ink)]/25 hover:bg-[var(--cm-ink)]/50'
                         }`}
                       />
                     ))}
@@ -183,11 +183,11 @@ export default function HomePage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 items-center">
               <div className="p-6 sm:p-10 lg:p-14">
-                <small className="block text-sm font-semibold text-[#394d65]">Featured Selection</small>
-                <h1 className="text-[clamp(1.85rem,4vw,3.1rem)] font-extrabold text-[#132242] leading-[1.12] tracking-[-0.035em] my-4">
+                <small className="block text-sm font-semibold text-[var(--cm-muted)]">Featured Selection</small>
+                <h1 className="text-[clamp(1.85rem,4vw,3.1rem)] font-extrabold text-[var(--cm-ink)] leading-[1.12] tracking-[-0.035em] my-4">
                   Effortless Shopping with CloudMart
                 </h1>
-                <p className="text-[#394d65] text-sm sm:text-base mb-6 max-w-md">
+                <p className="text-[var(--cm-muted)] text-sm sm:text-base mb-6 max-w-md">
                   Discover top-rated electronics, apparel, lifestyle essentials and more with instant UPI & COD checkout.
                 </p>
                 <Link href="/products" className="btn-primary text-sm px-5 py-2.5 inline-flex items-center gap-1.5 no-underline">
