@@ -590,3 +590,18 @@ def test_login_rate_limiting():
 
     assert 429 in statuses
     cache.clear()
+
+
+@pytest.mark.django_db
+def test_refresh_with_missing_or_invalid_cookie_returns_401():
+    """Missing or invalid refresh cookie must return 401 JSON (never 500) and clear stale cookies."""
+    client = APIClient()
+
+    missing_res = client.post('/api/v1/auth/token/refresh/', {}, format='json')
+    assert missing_res.status_code == 401
+    assert missing_res.data['code'] == 'token_not_valid'
+
+    client.cookies['cm_refresh'] = 'invalid.jwt.token'
+    invalid_res = client.post('/api/v1/auth/token/refresh/', {}, format='json')
+    assert invalid_res.status_code == 401
+    assert invalid_res.data['code'] == 'token_not_valid'

@@ -31,7 +31,23 @@ api.interceptors.response.use(
       url.includes('/auth/forgot-password/') ||
       url.includes('/auth/reset-password/')
 
-    if (error.response?.status === 401 && original && !original._retry && !isAuthEndpoint) {
+    const hasStoredSession = (() => {
+      if (typeof window === 'undefined') return false
+      try {
+        const raw = localStorage.getItem('cloudmart-auth')
+        return Boolean(raw && JSON.parse(raw)?.state?.isAuthenticated)
+      } catch {
+        return false
+      }
+    })()
+
+    if (
+      error.response?.status === 401 &&
+      original &&
+      !original._retry &&
+      !isAuthEndpoint &&
+      (!url.includes('/auth/me/') || hasStoredSession)
+    ) {
       original._retry = true
       try {
         await axios.post(`${API_URL}/api/v1/auth/token/refresh/`, {}, { withCredentials: true })

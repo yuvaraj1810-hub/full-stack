@@ -142,7 +142,7 @@ function LoginForm() {
       <p className="text-sm text-[var(--cm-muted)] text-center mt-4 mb-0">
         New to CloudMart?{' '}
         <Link href="/register" className="text-[var(--cm-link)] font-semibold hover:underline">
-          Sign up
+          Register
         </Link>
       </p>
     </form>

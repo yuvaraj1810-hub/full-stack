@@ -11,6 +11,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
@@ -123,8 +124,21 @@ class CookieTokenRefreshView(TokenRefreshView):
             cookie_refresh = request.COOKIES.get(getattr(settings, 'AUTH_COOKIE_REFRESH', 'cm_refresh'))
             if cookie_refresh:
                 data['refresh'] = cookie_refresh
+        if not data.get('refresh'):
+            return Response(
+                {'detail': 'Refresh token not provided.', 'code': 'token_not_valid'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
         serializer = self.get_serializer(data=data)
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except TokenError as exc:
+            response = Response(
+                {'detail': str(exc), 'code': 'token_not_valid'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+            _clear_auth_cookies(response)
+            return response
         resp_data = serializer.validated_data
         response = Response(resp_data, status=status.HTTP_200_OK)
         _set_auth_cookies(

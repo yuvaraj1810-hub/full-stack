@@ -82,8 +82,8 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'email', 'username', 'first_name', 'last_name', 'phone', 'full_name',
-                  'is_staff', 'is_active', 'created_at']
-        read_only_fields = ['id', 'email', 'is_staff', 'created_at']
+                  'is_staff', 'is_superuser', 'is_active', 'created_at']
+        read_only_fields = ['id', 'email', 'is_staff', 'is_superuser', 'created_at']
 
 
 class AddressSerializer(serializers.ModelSerializer):

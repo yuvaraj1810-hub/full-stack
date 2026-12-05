@@ -142,7 +142,7 @@ export default function App() {
     setAuthBusy(true)
     setNotice(null)
     try {
-      const { data } = await api.post('/auth/login/', { email: email.trim(), password })
+      const { data } = await api.post('/auth/login/', { email: email.trim().toLowerCase(), password })
       if (!data.user?.is_staff && !data.user?.is_superuser) {
         await api.post('/auth/logout/', {}).catch(() => {})
         showMsg('err', 'Access denied. Admin privileges required.')
@@ -156,7 +156,25 @@ export default function App() {
       setShowPassword(false)
       setUser(data.user)
     } catch (err: any) {
-      showMsg('err', err.response?.data?.detail || 'Invalid admin email or password.')
+      const status = err.response?.status
+      const d = err.response?.data
+      if (!err.response) {
+        showMsg('err', 'Cannot reach CloudMart server. Check network or Nginx gateway.')
+      } else if (status === 502 || status === 503 || status === 504) {
+        showMsg('err', `Gateway error (HTTP ${status}). Backend service is unavailable.`)
+      } else if (status === 400 && typeof d === 'string') {
+        showMsg('err', 'Server rejected request (HTTP 400). Check Django ALLOWED_HOSTS for this host/IP.')
+      } else if (d?.detail) {
+        showMsg('err', d.detail)
+      } else if (d?.message) {
+        showMsg('err', d.message)
+      } else if (Array.isArray(d?.non_field_errors) && d.non_field_errors[0]) {
+        showMsg('err', d.non_field_errors[0])
+      } else if (status === 401) {
+        showMsg('err', 'Invalid admin email or password.')
+      } else {
+        showMsg('err', `Login failed (HTTP ${status || 'unknown'}).`)
+      }
     } finally {
       setAuthBusy(false)
     }

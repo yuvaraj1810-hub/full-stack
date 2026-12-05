@@ -1,6 +1,7 @@
 'use client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect } from 'react'
+import { usePathname } from 'next/navigation'
 import { useAuthStore, useThemeStore } from '@/lib/store'
 
 const queryClient = new QueryClient({
@@ -9,13 +10,24 @@ const queryClient = new QueryClient({
   },
 })
 
+const SKIP_AUTH_CHECK_PATHS = new Set([
+  '/welcome',
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/reset-password',
+])
+
 export function Providers({ children }: { children: React.ReactNode }) {
   const { theme } = useThemeStore()
   const loadUser = useAuthStore((s) => s.loadUser)
+  const pathname = usePathname()
 
   useEffect(() => {
+    const normalized = pathname?.replace(/\/$/, '') || ''
+    if (SKIP_AUTH_CHECK_PATHS.has(normalized)) return
     loadUser()
-  }, [loadUser])
+  }, [loadUser, pathname])
 
   useEffect(() => {
     const root = document.documentElement
