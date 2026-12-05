@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import './globals.css'
 import { Providers } from '@/components/Providers'
+import WelcomeTransition from '@/components/welcome/WelcomeTransition'
 import { Toaster } from 'sonner'
 
 export const metadata: Metadata = {
@@ -17,8 +18,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="font-sans antialiased bg-[var(--cm-bg)] text-[var(--cm-ink)] min-h-screen">
         <Providers>
+          <WelcomeTransition welcomePath="/welcome" loginPath="/login" />
           {children}
-          <Toaster position="top-right" richColors />
+          <Toaster position="top-right" richColors duration={1000} toastOptions={{ duration: 1000 }} />
         </Providers>
       </body>
     </html>

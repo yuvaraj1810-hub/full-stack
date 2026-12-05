@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent } from 'react'
+import { useState, useEffect, useRef, FormEvent } from 'react'
 import { api, ACCESS_KEY, REFRESH_KEY, formatINR, getImageUrl } from './api'
 
 type Tab = 'overview' | 'products' | 'add-product' | 'categories' | 'inventory' | 'orders' | 'payments' | 'customers'
@@ -47,6 +47,7 @@ export default function App() {
   const [checkingAuth, setCheckingAuth] = useState(true)
   const [tab, setTab] = useState<Tab>('overview')
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const noticeTimerRef = useRef<number | null>(null)
 
   // Login form
   const [email, setEmail] = useState('')
@@ -132,9 +133,23 @@ export default function App() {
     if (user) loadAllData()
   }, [user])
 
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current)
+      }
+    }
+  }, [])
+
   const showMsg = (type: 'ok' | 'err', text: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current)
+    }
     setNotice({ type, text })
-    setTimeout(() => setNotice(null), 5000)
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotice(null)
+      noticeTimerRef.current = null
+    }, 1000)
   }
 
   const handleLogin = async (e: FormEvent) => {
