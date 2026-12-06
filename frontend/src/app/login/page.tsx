@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, Suspense } from 'react'
+import { useState, useEffect, Suspense } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useAuthStore, useCartStore } from '@/lib/store'
+import { Moon, Sun } from 'lucide-react'
+import { useAuthStore, useCartStore, useThemeStore } from '@/lib/store'
 import { toast } from 'sonner'
 import CaptchaBox, { isAllowedEmailDomain } from '@/components/CaptchaBox'
 
@@ -149,12 +150,49 @@ function LoginForm() {
   )
 }
 
+function LoginTopBar() {
+  const { theme, setTheme } = useThemeStore()
+  const [isDark, setIsDark] = useState(false)
+
+  useEffect(() => {
+    const checkDark = () => {
+      if (theme === 'dark') return true
+      if (theme === 'light') return false
+      return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+    }
+    setIsDark(checkDark())
+  }, [theme])
+
+  return (
+    <header className="w-full bg-[var(--cm-surface)] border-b border-[var(--cm-line)] px-4 sm:px-8 py-3 flex items-center justify-between">
+      <Link
+        href="/welcome"
+        className="text-[1.5rem] font-extrabold tracking-[-0.065em] text-[var(--cm-ink)] no-underline hover:no-underline"
+      >
+        Cloud<span className="text-[var(--cm-link)]">Mart</span>
+      </Link>
+      <button
+        type="button"
+        onClick={() => setTheme(isDark ? 'light' : 'dark')}
+        aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+        className="btn-secondary text-xs py-1.5 px-3 inline-flex items-center gap-1.5"
+      >
+        {isDark ? <Sun size={14} /> : <Moon size={14} />}
+        <span>{isDark ? 'Light' : 'Dark'}</span>
+      </button>
+    </header>
+  )
+}
+
 export default function LoginPage() {
   return (
-    <div className="min-h-screen grid place-items-center bg-[var(--cm-bg)] text-[var(--cm-ink)] px-4 py-8">
-      <Suspense fallback={<div className="text-sm text-[var(--cm-muted)]">Loading CloudMart…</div>}>
-        <LoginForm />
-      </Suspense>
+    <div className="min-h-screen flex flex-col bg-[var(--cm-bg)] text-[var(--cm-ink)]">
+      <LoginTopBar />
+      <main className="flex-1 grid place-items-center px-4 py-8">
+        <Suspense fallback={<div className="text-sm text-[var(--cm-muted)]">Loading CloudMart…</div>}>
+          <LoginForm />
+        </Suspense>
+      </main>
     </div>
   )
 }
