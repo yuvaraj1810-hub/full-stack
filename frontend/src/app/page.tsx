@@ -2,21 +2,14 @@
 
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import Navbar from '@/components/Navbar'
 import Footer from '@/components/Footer'
 import { api, formatINR, getImageUrl } from '@/lib/api'
 import { Product } from '@/types'
-import { useCartStore, useAuthStore } from '@/lib/store'
-import { toast } from 'sonner'
 
 export default function HomePage() {
-  const router = useRouter()
-  const { addItem } = useCartStore()
-  const { isAuthenticated } = useAuthStore()
-  const [addingId, setAddingId] = useState<number | null>(null)
   const [activeSlide, setActiveSlide] = useState(0)
   const [isPaused, setIsPaused] = useState(false)
 
@@ -53,36 +46,6 @@ export default function HomePage() {
   const handleNextSlide = () => {
     if (slideProducts.length <= 1) return
     setActiveSlide((prev) => (prev + 1) % slideProducts.length)
-  }
-
-  const handleQuickAddToCart = async (product: Product) => {
-    if (!isAuthenticated) {
-      toast.info('Please sign in to add items to your cart')
-      router.push('/login?next=/')
-      return
-    }
-
-    const primaryVariant = product.variants?.[0]
-    if (!primaryVariant) {
-      toast.error('No variants available for this product')
-      return
-    }
-
-    const available = primaryVariant.inventory?.available_quantity ?? 0
-    if (available <= 0) {
-      toast.error('Sorry, this product is currently out of stock')
-      return
-    }
-
-    try {
-      setAddingId(product.id)
-      await addItem(primaryVariant.id, 1)
-      toast.success(`${product.name} added to cart.`)
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Could not add to cart')
-    } finally {
-      setAddingId(null)
-    }
   }
 
   return (
@@ -222,7 +185,6 @@ export default function HomePage() {
                 <div className="h-3 bg-[var(--cm-tint)] rounded w-1/3 mt-2" />
                 <div className="h-4 bg-[var(--cm-tint)] rounded w-3/4" />
                 <div className="h-4 bg-[var(--cm-tint)] rounded w-1/4" />
-                <div className="h-9 bg-[var(--cm-tint)] rounded-lg mt-2" />
               </div>
             ))}
           </div>
@@ -269,22 +231,14 @@ export default function HomePage() {
                     </h3>
                   </Link>
 
-                  <strong className="text-sm sm:text-base font-bold text-[var(--cm-ink)]">
-                    {formatINR(price)}
-                  </strong>
-
-                  <button
-                    type="button"
-                    disabled={!isInStock || addingId === product.id}
-                    onClick={() => handleQuickAddToCart(product)}
-                    className="btn-primary w-full text-xs sm:text-sm mt-auto py-2 sm:py-2.5"
-                  >
-                    {addingId === product.id
-                      ? 'Adding…'
-                      : isInStock
-                        ? 'Add to cart'
-                        : 'Out of stock'}
-                  </button>
+                  <div className="flex items-center justify-between gap-2 mt-auto pt-1">
+                    <strong className="text-sm sm:text-base font-bold text-[var(--cm-ink)]">
+                      {formatINR(price)}
+                    </strong>
+                    {!isInStock && (
+                      <span className="text-[11px] font-semibold text-red-500">Out of stock</span>
+                    )}
+                  </div>
                 </article>
               )
             })}

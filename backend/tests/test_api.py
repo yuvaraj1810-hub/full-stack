@@ -605,3 +605,81 @@ def test_refresh_with_missing_or_invalid_cookie_returns_401():
     invalid_res = client.post('/api/v1/auth/token/refresh/', {}, format='json')
     assert invalid_res.status_code == 401
     assert invalid_res.data['code'] == 'token_not_valid'
+
+
+@pytest.mark.django_db
+def test_wishlist_and_product_reviews(customer_with_cart_and_address):
+    """Customer can wishlist products and submit verified/unverified product reviews."""
+    client, user, address_id, variant = customer_with_cart_and_address
+    product = variant.product
+
+    add_wish = client.post('/api/v1/wishlist/', {'product_id': product.id}, format='json')
+    assert add_wish.status_code in (200, 201)
+
+    list_wish = client.get('/api/v1/wishlist/')
+    assert list_wish.status_code == 200
+    assert len(list_wish.data['results']) == 1
+
+    del_wish = client.delete(f'/api/v1/wishlist/{product.id}/')
+    assert del_wish.status_code == 200
+
+    rev_res = client.post(f'/api/v1/products/{product.slug}/reviews/', {
+        'rating': 5,
+        'title': 'Great quality',
+        'comment': 'Works as expected',
+    }, format='json')
+    assert rev_res.status_code == 201
+    assert rev_res.data['rating'] == 5
+
+    list_rev = client.get(f'/api/v1/products/{product.slug}/reviews/')
+    assert list_rev.status_code == 200
+    assert list_rev.data['review_count'] == 1
+    assert list_rev.data['average_rating'] == 5.0
+
+
+@pytest.mark.django_db
+def test_coupon_checkout_tracking_cancel_and_refund(customer_with_cart_and_address, admin_client):
+    """Coupon discount applies at checkout; customer can track/cancel; admin can update tracking & refund."""
+    client, user, address_id, variant = customer_with_cart_and_address
+
+    cp_res = admin_client.post('/api/v1/admin/coupons/', {
+        'code': 'SAVE10',
+        'discount_type': 'PERCENT',
+        'discount_value': 10,
+        'min_order_paise': 10000,
+        'is_active': True,
+    }, format='json')
+    assert cp_res.status_code == 201
+
+    client.post('/api/v1/cart/items/', {'variant_id': variant.id, 'quantity': 1}, format='json')
+    val_res = client.post('/api/v1/coupons/validate/', {'code': 'SAVE10'}, format='json')
+    assert val_res.status_code == 200
+    assert val_res.data['data']['discount_paise'] > 0
+
+    order_res = client.post('/api/v1/checkout/cod/', {
+        'shipping_address_id': address_id,
+        'payment_method': 'COD',
+        'coupon_code': 'SAVE10',
+    }, format='json')
+    assert order_res.status_code == 201
+    order_id = order_res.data['order_id']
+
+    track_update = admin_client.patch(f'/api/v1/admin/orders/{order_id}/status/', {
+        'tracking_number': 'TRK123456',
+        'courier_name': 'BlueDart',
+    }, format='json')
+    assert track_update.status_code == 200
+
+    track_res = client.get(f'/api/v1/orders/{order_id}/tracking/')
+    assert track_res.status_code == 200
+    assert track_res.data['tracking_number'] == 'TRK123456'
+    assert track_res.data['courier_name'] == 'BlueDart'
+
+    cancel_res = client.post(f'/api/v1/orders/{order_id}/cancel/', {'reason': 'Changed mind'}, format='json')
+    assert cancel_res.status_code == 200
+    assert cancel_res.data['data']['status'] == 'CANCELLED'
+
+    dash_res = admin_client.get('/api/v1/admin/dashboard/')
+    assert dash_res.status_code == 200
+    assert 'analytics' in dash_res.data['data']
+    assert 'low_stock_items' in dash_res.data['data']

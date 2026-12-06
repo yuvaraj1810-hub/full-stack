@@ -1,13 +1,16 @@
 """
 Admin Panel — dashboard metrics, customer management.
 """
-from django.db.models import Count, Sum, Q
+from datetime import timedelta
+from django.db.models import Count, F, Sum, Q
+from django.db.models.functions import TruncDate
+from django.utils import timezone
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
 
-from apps.orders.models import Order
+from apps.orders.models import Order, OrderItem
 from apps.products.models import Product, Inventory
 from apps.users.models import User
 
@@ -49,9 +52,40 @@ class AdminDashboardView(APIView):
         ).aggregate(total=Sum('total_paise'))['total'] or 0
 
         # Low stock
-        low_stock_count = Inventory.objects.filter(
-            quantity__lte=10
-        ).count()
+        low_stock_qs = (
+            Inventory.objects
+            .select_related('variant__product')
+            .filter(quantity__lte=F('low_stock_threshold'))
+            .order_by('quantity')
+        )
+        low_stock_count = low_stock_qs.count()
+        low_stock_items = [{
+            'variant_id': inv.variant_id,
+            'sku': inv.variant.sku,
+            'product_name': inv.variant.product.name,
+            'available_quantity': inv.available_quantity,
+            'quantity': inv.quantity,
+            'low_stock_threshold': inv.low_stock_threshold,
+        } for inv in low_stock_qs[:15]]
+
+        # Sales analytics (last 7 days)
+        seven_days_ago = timezone.now() - timedelta(days=6)
+        daily_sales = list(
+            order_qs.filter(created_at__gte=seven_days_ago)
+            .exclude(status=Order.STATUS_CANCELLED)
+            .annotate(day=TruncDate('created_at'))
+            .values('day')
+            .annotate(revenue_paise=Sum('total_paise'), order_count=Count('id'))
+            .order_by('day')
+        )
+        top_products = list(
+            OrderItem.objects
+            .exclude(order__status=Order.STATUS_CANCELLED)
+            .values('product_name', 'sku')
+            .annotate(units_sold=Sum('quantity'), revenue_paise=Sum('total_paise'))
+            .order_by('-units_sold')[:5]
+        )
+        return_requests_count = order_qs.filter(return_status=Order.RETURN_REQUESTED).count()
 
         # Recent orders (last 10)
         recent_orders = Order.objects.select_related('customer').order_by('-created_at')[:10]
@@ -64,6 +98,7 @@ class AdminDashboardView(APIView):
             'payment_method': o.payment_method,
             'payment_status': o.payment_status,
             'status': o.status,
+            'return_status': o.return_status,
             'created_at': o.created_at,
         } for o in recent_orders]
 
@@ -83,10 +118,16 @@ class AdminDashboardView(APIView):
                     'cancelled': cancelled_orders,
                     'cod': cod_orders,
                     'upi': upi_orders,
+                    'return_requests': return_requests_count,
                 },
                 'revenue': {
                     'collected_paise': collected_revenue,
                     'pending_paise': pending_revenue,
+                },
+                'low_stock_items': low_stock_items,
+                'analytics': {
+                    'daily_sales': daily_sales,
+                    'top_products': top_products,
                 },
                 'recent_orders': recent_orders_data,
             }

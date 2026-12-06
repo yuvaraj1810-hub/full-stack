@@ -7,6 +7,9 @@ urlpatterns = [
     path('products/', views.PublicProductListView.as_view(), name='public-products'),
     path('products/<slug:slug>', views.PublicProductDetailView.as_view()),
     path('products/<slug:slug>/', views.PublicProductDetailView.as_view(), name='public-product-detail'),
+    path('products/<slug:slug>/reviews/', views.ProductReviewListCreateView.as_view(), name='product-reviews'),
+    path('wishlist/', views.WishlistListCreateView.as_view(), name='wishlist'),
+    path('wishlist/<int:product_id>/', views.WishlistDeleteView.as_view(), name='wishlist-delete'),
     path('categories', views.CategoryListView.as_view()),
     path('categories/', views.CategoryListView.as_view(), name='categories'),
 

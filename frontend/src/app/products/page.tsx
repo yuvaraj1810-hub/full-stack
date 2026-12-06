@@ -3,12 +3,23 @@
 import { useState, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
+import { Heart, Star } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import Navbar from '@/components/Navbar'
 import Footer from '@/components/Footer'
 import { api, formatINR, getImageUrl } from '@/lib/api'
-import { Product, Category, PaginatedResponse } from '@/types'
-import { useCartStore, useAuthStore } from '@/lib/store'
+import { Product, Category, PaginatedResponse, WishlistItem } from '@/types'
+import { useAuthStore } from '@/lib/store'
 import { toast } from 'sonner'
+
+interface RecentlyViewedItem {
+  id: number
+  slug: string
+  name: string
+  category_name: string
+  min_price: number | null
+  image: string | null
+}
 
 function ProductsCatalog() {
   const router = useRouter()
@@ -20,11 +31,13 @@ function ProductsCatalog() {
   const [search, setSearch] = useState(initialSearch)
   const [selectedCategory, setSelectedCategory] = useState<number | null>(initialCategory)
   const [sortBy, setSortBy] = useState<string>('')
+  const [minPriceInr, setMinPriceInr] = useState<string>('')
   const [maxPriceInr, setMaxPriceInr] = useState<string>('')
+  const [minRating, setMinRating] = useState<string>('')
   const [inStockOnly, setInStockOnly] = useState(false)
-  const [addingVariantId, setAddingVariantId] = useState<number | null>(null)
+  const [recentlyViewed, setRecentlyViewed] = useState<RecentlyViewedItem[]>([])
 
-  const { addItem } = useCartStore()
+  const queryClient = useQueryClient()
   const { isAuthenticated } = useAuthStore()
 
   useEffect(() => {
@@ -32,51 +45,78 @@ function ProductsCatalog() {
     setSelectedCategory(searchParams.get('category') ? Number(searchParams.get('category')) : null)
   }, [searchParams])
 
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('cloudmart-recently-viewed')
+      if (raw) setRecentlyViewed(JSON.parse(raw))
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
+
+  // Fetch Wishlist for authenticated users
+  const { data: wishlistData } = useQuery<{ results: WishlistItem[] }>({
+    queryKey: ['wishlist'],
+    queryFn: () => api.get('/wishlist/').then((res) => res.data),
+    enabled: isAuthenticated,
+  })
+  const wishlistedIds = new Set((wishlistData?.results || []).map((w) => w.product.id))
+
   // Fetch Categories
   const { data: categoriesData } = useQuery<{ results: Category[] }>({
     queryKey: ['categories'],
     queryFn: () => api.get('/categories/').then((res) => res.data),
   })
 
-  // Fetch Products
+  // Fetch Products with server-side filters & sorting
   const { data: productsData, isLoading, isError, refetch } = useQuery<PaginatedResponse<Product>>({
-    queryKey: ['products-catalog', selectedCategory, search],
+    queryKey: ['products-catalog', selectedCategory, search, sortBy, minPriceInr, maxPriceInr, minRating, inStockOnly],
     queryFn: () =>
       api
         .get('/products/', {
           params: {
             category: selectedCategory || undefined,
             search: search.trim() || undefined,
+            ordering:
+              sortBy === 'low'
+                ? 'price_asc'
+                : sortBy === 'high'
+                  ? 'price_desc'
+                  : sortBy === 'rating'
+                    ? 'rating'
+                    : sortBy === 'newest'
+                      ? 'newest'
+                      : undefined,
+            min_price: minPriceInr && Number(minPriceInr) > 0 ? minPriceInr : undefined,
+            max_price: maxPriceInr && Number(maxPriceInr) > 0 ? maxPriceInr : undefined,
+            min_rating: minRating || undefined,
+            in_stock: inStockOnly ? 'true' : undefined,
           },
         })
         .then((res) => res.data),
   })
 
   const categories = categoriesData?.results || []
-  let products = productsData?.results || []
+  const products = productsData?.results || []
 
-  // Filter by max price (INR)
-  if (maxPriceInr && Number(maxPriceInr) > 0) {
-    const maxPaise = Number(maxPriceInr) * 100
-    products = products.filter((p) => {
-      const price = p.min_price ?? p.variants?.[0]?.price_paise ?? 0
-      return price <= maxPaise
-    })
-  }
-
-  // Filter in-stock
-  if (inStockOnly) {
-    products = products.filter((p) => {
-      const available = p.variants?.[0]?.inventory?.available_quantity ?? 0
-      return available > 0
-    })
-  }
-
-  // Sort products
-  if (sortBy === 'low') {
-    products = [...products].sort((a, b) => (a.min_price || 0) - (b.min_price || 0))
-  } else if (sortBy === 'high') {
-    products = [...products].sort((a, b) => (b.min_price || 0) - (a.min_price || 0))
+  const toggleWishlist = async (productId: number) => {
+    if (!isAuthenticated) {
+      toast.info('Please sign in to save items to your wishlist')
+      router.push('/login?next=/products')
+      return
+    }
+    try {
+      if (wishlistedIds.has(productId)) {
+        await api.delete(`/wishlist/${productId}/`)
+        toast.success('Removed from wishlist')
+      } else {
+        await api.post('/wishlist/', { product_id: productId })
+        toast.success('Saved to wishlist')
+      }
+      queryClient.invalidateQueries({ queryKey: ['wishlist'] })
+    } catch {
+      toast.error('Could not update wishlist')
+    }
   }
 
   const handleCategorySelect = (catId: number | null) => {
@@ -85,36 +125,6 @@ function ProductsCatalog() {
     if (search.trim()) params.set('search', search.trim())
     if (catId) params.set('category', catId.toString())
     router.push(`/products${params.toString() ? `?${params.toString()}` : ''}`)
-  }
-
-  const handleAddToCart = async (product: Product) => {
-    if (!isAuthenticated) {
-      toast.info('Please sign in to add items to your cart')
-      router.push('/login?next=/products')
-      return
-    }
-
-    const primaryVariant = product.variants?.[0]
-    if (!primaryVariant) {
-      toast.error('No variants available for this product')
-      return
-    }
-
-    const available = primaryVariant.inventory?.available_quantity ?? 0
-    if (available <= 0) {
-      toast.error('This product is currently out of stock')
-      return
-    }
-
-    try {
-      setAddingVariantId(primaryVariant.id)
-      await addItem(primaryVariant.id, 1)
-      toast.success(`${product.name} added to cart.`)
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Could not add to cart')
-    } finally {
-      setAddingVariantId(null)
-    }
   }
 
   const activeCategoryName = selectedCategory
@@ -134,7 +144,7 @@ function ProductsCatalog() {
       </h1>
 
       {/* Filters Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 items-end mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4 items-end mb-6">
         <label className="grid gap-1.5 text-sm font-semibold text-[var(--cm-ink)]">
           <span>Sort by</span>
           <select
@@ -143,21 +153,48 @@ function ProductsCatalog() {
             className="input-field text-sm"
           >
             <option value="">Featured</option>
-            <option value="low">Price, low to high</option>
-            <option value="high">Price, high to low</option>
+            <option value="low">Price: Low to High</option>
+            <option value="high">Price: High to Low</option>
+            <option value="rating">Top Rated</option>
+            <option value="newest">Newest</option>
           </select>
         </label>
 
         <label className="grid gap-1.5 text-sm font-semibold text-[var(--cm-ink)]">
-          <span>Maximum price (₹)</span>
+          <span>Min price (₹)</span>
           <input
             type="number"
             min="0"
-            placeholder="Any price"
+            placeholder="0"
+            value={minPriceInr}
+            onChange={(e) => setMinPriceInr(e.target.value)}
+            className="input-field text-sm"
+          />
+        </label>
+
+        <label className="grid gap-1.5 text-sm font-semibold text-[var(--cm-ink)]">
+          <span>Max price (₹)</span>
+          <input
+            type="number"
+            min="0"
+            placeholder="Any"
             value={maxPriceInr}
             onChange={(e) => setMaxPriceInr(e.target.value)}
             className="input-field text-sm"
           />
+        </label>
+
+        <label className="grid gap-1.5 text-sm font-semibold text-[var(--cm-ink)]">
+          <span>Min rating</span>
+          <select
+            value={minRating}
+            onChange={(e) => setMinRating(e.target.value)}
+            className="input-field text-sm"
+          >
+            <option value="">All ratings</option>
+            <option value="4">4★ & above</option>
+            <option value="3">3★ & above</option>
+          </select>
         </label>
 
         <label className="grid gap-1.5 text-sm font-semibold text-[var(--cm-ink)]">
@@ -237,7 +274,18 @@ function ProductsCatalog() {
             const imageSrc = product.primary_image?.image || product.images?.[0]?.image
 
             return (
-              <article key={product.id} className="card p-2.5 sm:p-3.5 flex flex-col gap-2 min-w-0">
+              <article key={product.id} className="card p-2.5 sm:p-3.5 flex flex-col gap-2 min-w-0 relative">
+                <button
+                  type="button"
+                  onClick={() => toggleWishlist(product.id)}
+                  aria-label={wishlistedIds.has(product.id) ? 'Remove from wishlist' : 'Save to wishlist'}
+                  className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-[var(--cm-surface)]/90 border border-[var(--cm-line)] grid place-items-center text-[var(--cm-ink)] hover:text-red-500 transition-colors cursor-pointer"
+                >
+                  <Heart
+                    size={15}
+                    className={wishlistedIds.has(product.id) ? 'fill-red-500 text-red-500' : ''}
+                  />
+                </button>
                 <Link href={`/products/${product.slug}`} className="block group no-underline min-w-0">
                   {imageSrc ? (
                     <img
@@ -258,32 +306,60 @@ function ProductsCatalog() {
                   </h3>
                 </Link>
 
-                <strong className="text-sm sm:text-base font-bold text-[var(--cm-ink)]">
-                  {formatINR(price)}
-                </strong>
-
-                <button
-                  type="button"
-                  disabled={!inStock || addingVariantId === primaryVariant?.id}
-                  onClick={() => handleAddToCart(product)}
-                  className="btn-primary w-full text-xs sm:text-sm mt-auto py-2 sm:py-2.5"
-                >
-                  {addingVariantId === primaryVariant?.id
-                    ? 'Adding…'
-                    : inStock
-                      ? 'Add to cart'
-                      : 'Out of stock'}
-                </button>
+                <div className="flex items-center justify-between gap-2 mt-auto pt-1">
+                  <strong className="text-sm sm:text-base font-bold text-[var(--cm-ink)]">
+                    {formatINR(price)}
+                  </strong>
+                  <div className="flex items-center gap-2">
+                    {!inStock && (
+                      <span className="text-[11px] font-semibold text-red-500">Out of stock</span>
+                    )}
+                    {(product.review_count ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-500">
+                        <Star size={12} className="fill-amber-500" />
+                        {product.average_rating} ({product.review_count})
+                      </span>
+                    )}
+                  </div>
+                </div>
               </article>
             )
           })}
         </div>
       )}
+
+      {/* Recently Viewed Products */}
+      {recentlyViewed.length > 0 && (
+        <section className="mt-10 pt-6 border-t border-[var(--cm-line)]">
+          <h2 className="text-lg font-bold text-[var(--cm-ink)] mb-4">Recently viewed</h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {recentlyViewed.map((rv) => (
+              <Link key={rv.id} href={`/products/${rv.slug}`} className="card p-2.5 no-underline group">
+                {rv.image ? (
+                  <img
+                    src={getImageUrl(rv.image)}
+                    alt={rv.name}
+                    className="w-full aspect-[1.4] object-contain bg-white rounded-md p-1"
+                  />
+                ) : (
+                  <div className="w-full aspect-[1.4] bg-[var(--cm-tint)] rounded-md grid place-items-center text-[10px] text-[var(--cm-muted)]">
+                    {rv.category_name}
+                  </div>
+                )}
+                <p className="text-xs font-semibold text-[var(--cm-ink)] mt-2 line-clamp-1 group-hover:underline">
+                  {rv.name}
+                </p>
+                {rv.min_price && (
+                  <p className="text-xs font-bold text-[var(--cm-muted)]">{formatINR(rv.min_price)}</p>
+                )}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }
-
-import { useQuery } from '@tanstack/react-query'
 
 export default function ProductsPage() {
   return (

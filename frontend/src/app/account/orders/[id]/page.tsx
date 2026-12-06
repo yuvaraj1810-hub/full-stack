@@ -1,29 +1,33 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import Navbar from '@/components/Navbar'
 import Footer from '@/components/Footer'
 import { api, formatINR } from '@/lib/api'
 import { useAuthStore } from '@/lib/store'
 import { Order } from '@/types'
+import { toast } from 'sonner'
 
-const TRACK_STEPS = ['PLACED', 'CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED']
+const TRACK_STEPS = ['PLACED', 'CONFIRMED', 'PROCESSING', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED']
 const STEP_LABELS: Record<string, string> = {
   PLACED: 'Placed',
   CONFIRMED: 'Confirmed',
   PROCESSING: 'Processing',
   SHIPPED: 'Shipped',
+  OUT_FOR_DELIVERY: 'Out for delivery',
   DELIVERED: 'Delivered',
 }
 
 export default function OrderDetailPage() {
   const params = useParams()
   const router = useRouter()
+  const queryClient = useQueryClient()
   const { isAuthenticated, isLoading: authLoading } = useAuthStore()
   const orderId = params?.id
+  const [actionBusy, setActionBusy] = useState(false)
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -65,8 +69,38 @@ export default function OrderDetailPage() {
   }
 
   const addr = order.shipping_address_snapshot
-  const normalizedStatus = order.status === 'OUT_FOR_DELIVERY' ? 'SHIPPED' : order.status
-  const activeStepIdx = TRACK_STEPS.indexOf(normalizedStatus)
+  const activeStepIdx = TRACK_STEPS.indexOf(order.status)
+  const canCancel = ['PLACED', 'CONFIRMED', 'PROCESSING'].includes(order.status)
+  const canReturn = order.status === 'DELIVERED' && (!order.return_status || order.return_status === 'NONE')
+
+  const handleCancelOrder = async () => {
+    const reason = prompt('Reason for cancellation (optional):') ?? ''
+    try {
+      setActionBusy(true)
+      await api.post(`/orders/${order.id}/cancel/`, { reason })
+      toast.success('Order cancelled.')
+      queryClient.invalidateQueries({ queryKey: ['customer-order-detail', orderId] })
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Could not cancel order')
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleRequestReturn = async () => {
+    const reason = prompt('Please enter the reason for your return:')
+    if (!reason || !reason.trim()) return
+    try {
+      setActionBusy(true)
+      await api.post(`/orders/${order.id}/return/`, { reason: reason.trim() })
+      toast.success('Return request submitted.')
+      queryClient.invalidateQueries({ queryKey: ['customer-order-detail', orderId] })
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Could not submit return request')
+    } finally {
+      setActionBusy(false)
+    }
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--cm-bg)] text-[var(--cm-ink)]">
@@ -168,12 +202,86 @@ export default function OrderDetailPage() {
                 <span>GST</span>
                 <b className="text-[var(--cm-ink)]">{formatINR(order.tax_paise)}</b>
               </p>
+              {order.discount_paise > 0 && (
+                <p className="flex justify-between text-green-600 dark:text-green-400">
+                  <span>Discount {order.coupon_code ? `(${order.coupon_code})` : ''}</span>
+                  <b>−{formatINR(order.discount_paise)}</b>
+                </p>
+              )}
               <p className="flex justify-between text-base font-bold text-[var(--cm-ink)] pt-1.5 border-t border-[var(--cm-line)]">
                 <span>Total</span>
                 <span>{formatINR(order.total_paise)}</span>
               </p>
             </div>
           </div>
+
+          {/* Tracking, Status Timeline & Customer Actions */}
+          {(order.tracking_number || order.courier_name || (order.return_status && order.return_status !== 'NONE') || canCancel || canReturn) && (
+            <div className="pt-4 border-t border-[var(--cm-line)] flex flex-wrap items-center justify-between gap-4 text-sm">
+              <div className="space-y-1">
+                {(order.tracking_number || order.courier_name) && (
+                  <p className="text-[var(--cm-ink)] font-semibold">
+                    Shipment: {order.courier_name || 'Courier'} · <span className="font-mono">{order.tracking_number}</span>
+                    {order.tracking_url && (
+                      <a
+                        href={order.tracking_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ml-2 text-[var(--cm-link)] underline"
+                      >
+                        Track package →
+                      </a>
+                    )}
+                  </p>
+                )}
+                {order.return_status && order.return_status !== 'NONE' && (
+                  <p className="text-xs text-[var(--cm-muted)]">
+                    Return status: <span className="badge">{order.return_status}</span>
+                    {order.return_reason ? ` — ${order.return_reason}` : ''}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {canCancel && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handleCancelOrder}
+                    className="btn-secondary text-xs py-2 px-3.5 text-red-600 dark:text-red-400"
+                  >
+                    Cancel order
+                  </button>
+                )}
+                {canReturn && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handleRequestReturn}
+                    className="btn-secondary text-xs py-2 px-3.5"
+                  >
+                    Request return
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {order.status_history && order.status_history.length > 0 && (
+            <div className="pt-4 border-t border-[var(--cm-line)] space-y-2">
+              <h3 className="font-bold text-sm text-[var(--cm-ink)]">Shipment & status timeline</h3>
+              <ul className="space-y-1.5 text-xs text-[var(--cm-muted)]">
+                {order.status_history.map((h) => (
+                  <li key={h.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong className="text-[var(--cm-ink)]">{h.to_status}</strong>
+                      {h.notes ? ` — ${h.notes}` : ''}
+                    </span>
+                    <span>{new Date(h.created_at).toLocaleString()}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </article>
       </main>
 

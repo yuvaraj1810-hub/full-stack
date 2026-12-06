@@ -3,17 +3,19 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Heart, Star } from 'lucide-react'
 import Navbar from '@/components/Navbar'
 import Footer from '@/components/Footer'
 import { api, formatINR, getImageUrl } from '@/lib/api'
-import { Product } from '@/types'
+import { Product, ProductReview, WishlistItem } from '@/types'
 import { useCartStore, useAuthStore } from '@/lib/store'
 import { toast } from 'sonner'
 
 export default function ProductDetailPage() {
   const params = useParams()
   const router = useRouter()
+  const queryClient = useQueryClient()
   const slug = typeof params?.slug === 'string' ? params.slug : ''
 
   const { addItem } = useCartStore()
@@ -25,12 +27,35 @@ export default function ProductDetailPage() {
   const [quantity, setQuantity] = useState(1)
   const [adding, setAdding] = useState(false)
   const [buying, setBuying] = useState(false)
+  const [reviewRating, setReviewRating] = useState(5)
+  const [reviewTitle, setReviewTitle] = useState('')
+  const [reviewComment, setReviewComment] = useState('')
+  const [submittingReview, setSubmittingReview] = useState(false)
 
   const { data: product, isLoading, isError } = useQuery<Product>({
     queryKey: ['product-detail', slug],
     queryFn: () => api.get(`/products/${slug}/`).then((res) => res.data),
     enabled: Boolean(slug),
   })
+
+  const { data: reviewsData } = useQuery<{
+    average_rating: number
+    review_count: number
+    results: ProductReview[]
+  }>({
+    queryKey: ['product-reviews', slug],
+    queryFn: () => api.get(`/products/${slug}/reviews/`).then((res) => res.data),
+    enabled: Boolean(slug),
+  })
+
+  const { data: wishlistData } = useQuery<{ results: WishlistItem[] }>({
+    queryKey: ['wishlist'],
+    queryFn: () => api.get('/wishlist/').then((res) => res.data),
+    enabled: isAuthenticated,
+  })
+  const isWishlisted = Boolean(
+    product && (wishlistData?.results || []).some((w) => w.product.id === product.id)
+  )
 
   useEffect(() => {
     if (product?.variants?.length) {
@@ -41,6 +66,24 @@ export default function ProductDetailPage() {
       setQuantity(1)
       setSelectedImageIdx(0)
       setImgFailed(false)
+    }
+    if (product) {
+      try {
+        const key = 'cloudmart-recently-viewed'
+        const existing = JSON.parse(localStorage.getItem(key) || '[]')
+        const entry = {
+          id: product.id,
+          slug: product.slug,
+          name: product.name,
+          category_name: product.category_name,
+          min_price: product.min_price,
+          image: product.primary_image?.image || product.images?.[0]?.image || null,
+        }
+        const updated = [entry, ...existing.filter((x: any) => x.id !== product.id)].slice(0, 6)
+        localStorage.setItem(key, JSON.stringify(updated))
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [product])
 
@@ -252,6 +295,18 @@ export default function ProductDetailPage() {
               {product.name}
             </h1>
 
+            {(reviewsData?.review_count ?? 0) > 0 && (
+              <div className="flex items-center gap-2 text-sm">
+                <span className="inline-flex items-center gap-1 font-bold text-amber-500">
+                  <Star size={15} className="fill-amber-500" />
+                  {reviewsData?.average_rating}
+                </span>
+                <span className="text-[var(--cm-muted)]">
+                  ({reviewsData?.review_count} {reviewsData?.review_count === 1 ? 'review' : 'reviews'})
+                </span>
+              </div>
+            )}
+
             {/* Price & Discount */}
             <div className="flex flex-wrap items-baseline gap-3">
               <h2 className="text-2xl sm:text-3xl font-extrabold text-[var(--cm-ink)] m-0">
@@ -367,10 +422,135 @@ export default function ProductDetailPage() {
                 >
                   {buying ? 'Redirecting…' : 'Buy now'}
                 </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!isAuthenticated) {
+                      toast.info('Please sign in to save items to your wishlist')
+                      router.push(`/login?next=/products/${product.slug}`)
+                      return
+                    }
+                    try {
+                      if (isWishlisted) {
+                        await api.delete(`/wishlist/${product.id}/`)
+                        toast.success('Removed from wishlist')
+                      } else {
+                        await api.post('/wishlist/', { product_id: product.id })
+                        toast.success('Saved to wishlist')
+                      }
+                      queryClient.invalidateQueries({ queryKey: ['wishlist'] })
+                    } catch {
+                      toast.error('Could not update wishlist')
+                    }
+                  }}
+                  aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
+                  className="btn-secondary py-3 px-4 text-sm inline-flex items-center gap-1.5"
+                >
+                  <Heart size={16} className={isWishlisted ? 'fill-red-500 text-red-500' : ''} />
+                  <span>{isWishlisted ? 'Saved' : 'Wishlist'}</span>
+                </button>
               </div>
             </div>
           </section>
         </div>
+
+        {/* Customer Ratings & Reviews */}
+        <section className="mt-8 grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
+          <div className="panel space-y-4">
+            <h2 className="text-xl font-bold text-[var(--cm-ink)]">
+              Customer reviews ({reviewsData?.review_count ?? 0})
+            </h2>
+            {(reviewsData?.results || []).length === 0 ? (
+              <p className="text-sm text-[var(--cm-muted)]">No reviews yet. Be the first to review this product.</p>
+            ) : (
+              <div className="space-y-4">
+                {(reviewsData?.results || []).map((rev) => (
+                  <article key={rev.id} className="pb-4 border-b border-[var(--cm-line)] last:border-b-0 last:pb-0 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-[var(--cm-ink)]">{rev.user_name}</span>
+                        {rev.is_verified_purchase && (
+                          <span className="badge text-[10px]">Verified purchase</span>
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-500">
+                        <Star size={13} className="fill-amber-500" />
+                        {rev.rating}/5
+                      </span>
+                    </div>
+                    {rev.title && <p className="text-sm font-semibold text-[var(--cm-ink)]">{rev.title}</p>}
+                    {rev.comment && <p className="text-sm text-[var(--cm-muted)]">{rev.comment}</p>}
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault()
+              if (!isAuthenticated) {
+                toast.info('Please sign in to write a review')
+                router.push(`/login?next=/products/${product.slug}`)
+                return
+              }
+              try {
+                setSubmittingReview(true)
+                await api.post(`/products/${product.slug}/reviews/`, {
+                  rating: reviewRating,
+                  title: reviewTitle.trim(),
+                  comment: reviewComment.trim(),
+                })
+                toast.success('Review submitted!')
+                setReviewTitle('')
+                setReviewComment('')
+                queryClient.invalidateQueries({ queryKey: ['product-reviews', slug] })
+                queryClient.invalidateQueries({ queryKey: ['product-detail', slug] })
+              } catch (err: any) {
+                toast.error(err.response?.data?.detail || 'Could not submit review')
+              } finally {
+                setSubmittingReview(false)
+              }
+            }}
+            className="panel space-y-3"
+          >
+            <h3 className="text-lg font-bold text-[var(--cm-ink)]">Write a review</h3>
+            <label className="grid gap-1 text-sm font-semibold">
+              <span>Rating</span>
+              <select
+                value={reviewRating}
+                onChange={(e) => setReviewRating(Number(e.target.value))}
+                className="input-field text-sm"
+              >
+                {[5, 4, 3, 2, 1].map((n) => (
+                  <option key={n} value={n}>{n} ★</option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-semibold">
+              <span>Title (optional)</span>
+              <input
+                value={reviewTitle}
+                onChange={(e) => setReviewTitle(e.target.value)}
+                placeholder="Summarize your experience"
+                className="input-field text-sm"
+              />
+            </label>
+            <label className="grid gap-1 text-sm font-semibold">
+              <span>Review</span>
+              <textarea
+                rows={3}
+                value={reviewComment}
+                onChange={(e) => setReviewComment(e.target.value)}
+                placeholder="Share what you liked or disliked…"
+                className="input-field text-sm"
+              />
+            </label>
+            <button type="submit" disabled={submittingReview} className="btn-primary w-full text-sm">
+              {submittingReview ? 'Submitting…' : 'Submit review'}
+            </button>
+          </form>
+        </section>
       </main>
 
       <Footer />

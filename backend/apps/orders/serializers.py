@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Order, OrderItem, OrderStatusHistory
+from .models import Order, OrderItem, OrderStatusHistory, Coupon
 from apps.users.serializers import AddressSerializer
 
 
@@ -32,8 +32,10 @@ class OrderSerializer(serializers.ModelSerializer):
             'id', 'order_number', 'customer', 'customer_name', 'customer_email', 'customer_phone',
             'shipping_address_snapshot',
             'subtotal_paise', 'shipping_paise', 'tax_paise', 'discount_paise', 'total_paise', 'currency',
-            'payment_method', 'payment_status', 'status', 'tracking_number', 'notes',
-            'items', 'status_history', 'created_at', 'updated_at',
+            'coupon_code', 'payment_method', 'payment_status', 'status',
+            'tracking_number', 'courier_name', 'tracking_url',
+            'cancellation_reason', 'return_status', 'return_reason',
+            'notes', 'items', 'status_history', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'order_number', 'created_at', 'updated_at']
 
@@ -49,6 +51,7 @@ class OrderListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'order_number', 'customer_name', 'customer_email',
             'total_paise', 'payment_method', 'payment_status', 'status',
+            'tracking_number', 'courier_name', 'return_status',
             'item_count', 'created_at',
         ]
 
@@ -61,38 +64,51 @@ class AdminOrderStatusUpdateSerializer(serializers.Serializer):
     payment_status = serializers.ChoiceField(choices=Order.PAYMENT_STATUS_CHOICES, required=False)
     notes = serializers.CharField(max_length=1000, allow_blank=True, default='')
     tracking_number = serializers.CharField(max_length=100, allow_blank=True, required=False)
+    courier_name = serializers.CharField(max_length=100, allow_blank=True, required=False)
+    tracking_url = serializers.URLField(max_length=500, allow_blank=True, required=False)
 
     def validate(self, data):
-        if not data.get('status') and not data.get('payment_status'):
-            raise serializers.ValidationError("Provide at least one of status or payment_status.")
+        if not data.get('status') and not data.get('payment_status') and 'tracking_number' not in data and 'courier_name' not in data:
+            raise serializers.ValidationError("Provide at least one of status, payment_status, or tracking details.")
         return data
 
 
-class CODCheckoutSerializer(serializers.Serializer):
+class _BaseCheckoutSerializer(serializers.Serializer):
     shipping_address_id = serializers.IntegerField()
+    idempotency_key = serializers.UUIDField(required=False)
+    coupon_code = serializers.CharField(max_length=40, required=False, allow_blank=True, default='')
+
+    def validate_shipping_address_id(self, value):
+        from apps.users.models import Address
+        request = self.context['request']
+        try:
+            self._address = Address.objects.get(pk=value, user=request.user)
+        except Address.DoesNotExist:
+            raise serializers.ValidationError("Address not found or does not belong to you.")
+        return value
+
+
+class CODCheckoutSerializer(_BaseCheckoutSerializer):
     payment_method = serializers.ChoiceField(choices=['COD'])
-    idempotency_key = serializers.UUIDField(required=False)
-
-    def validate_shipping_address_id(self, value):
-        from apps.users.models import Address
-        request = self.context['request']
-        try:
-            self._address = Address.objects.get(pk=value, user=request.user)
-        except Address.DoesNotExist:
-            raise serializers.ValidationError("Address not found or does not belong to you.")
-        return value
 
 
-class UPICheckoutSerializer(serializers.Serializer):
-    shipping_address_id = serializers.IntegerField()
+class UPICheckoutSerializer(_BaseCheckoutSerializer):
     payment_method = serializers.ChoiceField(choices=['UPI'])
-    idempotency_key = serializers.UUIDField(required=False)
 
-    def validate_shipping_address_id(self, value):
-        from apps.users.models import Address
-        request = self.context['request']
-        try:
-            self._address = Address.objects.get(pk=value, user=request.user)
-        except Address.DoesNotExist:
-            raise serializers.ValidationError("Address not found or does not belong to you.")
-        return value
+
+class GatewayCheckoutSerializer(_BaseCheckoutSerializer):
+    payment_method = serializers.ChoiceField(choices=['GATEWAY'])
+
+
+class CouponSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Coupon
+        fields = [
+            'id', 'code', 'description', 'discount_type', 'discount_value',
+            'min_order_paise', 'max_discount_paise', 'usage_limit', 'used_count',
+            'valid_from', 'valid_until', 'is_active', 'created_at',
+        ]
+        read_only_fields = ['id', 'used_count', 'created_at']
+
+    def validate_code(self, value):
+        return value.strip().upper()

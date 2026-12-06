@@ -25,9 +25,11 @@ class Payment(models.Model):
 
     METHOD_COD = 'COD'
     METHOD_UPI = 'UPI'
+    METHOD_GATEWAY = 'GATEWAY'
     METHOD_CHOICES = [
         (METHOD_COD, 'Cash on Delivery'),
         (METHOD_UPI, 'UPI'),
+        (METHOD_GATEWAY, 'Card / Online Gateway'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

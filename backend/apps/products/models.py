@@ -180,3 +180,42 @@ class InventoryMovement(models.Model):
 
     def __str__(self):
         return f"{self.movement_type}: {self.quantity_change:+d} for {self.inventory.variant.sku}"
+
+
+class WishlistItem(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='wishlist_items'
+    )
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='wishlisted_by')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'products_wishlist'
+        unique_together = ('user', 'product')
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['user', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.user.email} — {self.product.name}"
+
+
+class ProductReview(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='reviews')
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='product_reviews'
+    )
+    rating = models.PositiveSmallIntegerField()
+    title = models.CharField(max_length=150, blank=True)
+    comment = models.TextField(blank=True)
+    is_verified_purchase = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_review'
+        unique_together = ('product', 'user')
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['product', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.product.name} ({self.rating}/5) by {self.user.email}"

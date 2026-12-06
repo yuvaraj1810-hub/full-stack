@@ -2,8 +2,10 @@
 Order views — COD/UPI checkout, customer order history, admin order management.
 """
 import uuid
+from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
+from django.utils import timezone
 from rest_framework import status, filters
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
@@ -14,11 +16,11 @@ from apps.cart.models import Cart, CartItem
 from apps.products.models import Inventory, InventoryMovement
 from apps.users.models import Address
 
-from .models import Order, OrderItem, OrderStatusHistory
+from .models import Order, OrderItem, OrderStatusHistory, Coupon
 from .serializers import (
     OrderSerializer, OrderListSerializer,
-    CODCheckoutSerializer, UPICheckoutSerializer,
-    AdminOrderStatusUpdateSerializer,
+    CODCheckoutSerializer, UPICheckoutSerializer, GatewayCheckoutSerializer,
+    AdminOrderStatusUpdateSerializer, CouponSerializer,
 )
 
 
@@ -42,7 +44,31 @@ def _address_snapshot(address: Address) -> dict:
     }
 
 
-def _calculate_pricing(cart_items):
+def _validate_coupon(code: str, subtotal_paise: int):
+    """Validate coupon code server-side. Returns (coupon, discount_paise, error_message)."""
+    clean_code = (code or '').strip().upper()
+    if not clean_code:
+        return None, 0, None
+    try:
+        coupon = Coupon.objects.get(code=clean_code, is_active=True)
+    except Coupon.DoesNotExist:
+        return None, 0, 'Invalid or inactive coupon code.'
+
+    now = timezone.now()
+    if coupon.valid_from and now < coupon.valid_from:
+        return None, 0, 'This coupon is not active yet.'
+    if coupon.valid_until and now > coupon.valid_until:
+        return None, 0, 'This coupon has expired.'
+    if coupon.usage_limit is not None and coupon.used_count >= coupon.usage_limit:
+        return None, 0, 'This coupon has reached its usage limit.'
+    if subtotal_paise < coupon.min_order_paise:
+        return None, 0, f'Minimum order of ₹{coupon.min_order_paise / 100:.0f} required for this coupon.'
+
+    discount = coupon.calculate_discount_paise(subtotal_paise)
+    return coupon, discount, None
+
+
+def _calculate_pricing(cart_items, discount_paise: int = 0):
     """
     Server-side price calculation. Returns dict with paise values.
     Shipping: free above ₹499, else ₹49.
@@ -51,20 +77,21 @@ def _calculate_pricing(cart_items):
     subtotal = sum(item.variant.price_paise * item.quantity for item in cart_items)
     shipping = 0 if subtotal >= 49900 else 4900
     tax = int(subtotal * 0.18)
-    total = subtotal + shipping + tax
+    applied_discount = max(0, min(discount_paise, subtotal))
+    total = max(0, subtotal + shipping + tax - applied_discount)
     return {
         'subtotal_paise': subtotal,
         'shipping_paise': shipping,
         'tax_paise': tax,
-        'discount_paise': 0,
+        'discount_paise': applied_discount,
         'total_paise': total,
     }
 
 
 @transaction.atomic
-def _create_order(request, address, payment_method, idempotency_key=None):
+def _create_order(request, address, payment_method, idempotency_key=None, coupon_code=''):
     """
-    Core order creation logic used by both COD and UPI.
+    Core order creation logic used by COD, UPI, and Gateway checkouts.
     Returns (order, error_response).
     """
     # Idempotency: return existing order if key matches
@@ -109,8 +136,13 @@ def _create_order(request, address, payment_method, idempotency_key=None):
                            f'Available: {inv.available_quantity}, Requested: {item.quantity}'
             }, status=400)
 
+    subtotal = sum(item.variant.price_paise * item.quantity for item in cart_items)
+    coupon, discount_paise, coupon_err = _validate_coupon(coupon_code, subtotal)
+    if coupon_err:
+        return None, Response({'success': False, 'message': coupon_err}, status=400)
+
     # Calculate pricing server-side
-    pricing = _calculate_pricing(cart_items)
+    pricing = _calculate_pricing(cart_items, discount_paise=discount_paise)
 
     # Create order
     order_number = Order.generate_order_number()
@@ -123,8 +155,12 @@ def _create_order(request, address, payment_method, idempotency_key=None):
         payment_method=payment_method,
         payment_status=Order.PAYMENT_STATUS_PENDING,
         status=Order.STATUS_PLACED,
+        coupon_code=coupon.code if coupon else '',
         **pricing,
     )
+
+    if coupon:
+        Coupon.objects.filter(pk=coupon.pk).update(used_count=F('used_count') + 1)
 
     # Create order items and reserve inventory
     for item in cart_items:
@@ -181,8 +217,11 @@ class CODCheckoutView(APIView):
 
         address = serializer._address
         idempotency_key = serializer.validated_data.get('idempotency_key')
+        coupon_code = serializer.validated_data.get('coupon_code', '')
 
-        order, error = _create_order(request, address, Order.PAYMENT_METHOD_COD, idempotency_key)
+        order, error = _create_order(
+            request, address, Order.PAYMENT_METHOD_COD, idempotency_key, coupon_code=coupon_code
+        )
         if error:
             return error
 
@@ -209,8 +248,11 @@ class UPICheckoutView(APIView):
 
         address = serializer._address
         idempotency_key = serializer.validated_data.get('idempotency_key')
+        coupon_code = serializer.validated_data.get('coupon_code', '')
 
-        order, error = _create_order(request, address, Order.PAYMENT_METHOD_UPI, idempotency_key)
+        order, error = _create_order(
+            request, address, Order.PAYMENT_METHOD_UPI, idempotency_key, coupon_code=coupon_code
+        )
         if error:
             return error
 
@@ -232,6 +274,85 @@ class UPICheckoutView(APIView):
             'payment_status': order.payment_status,
             'total_paise': order.total_paise,
             'message': 'Order created. Complete UPI payment to confirm.',
+        }, status=status.HTTP_201_CREATED)
+
+
+class CouponValidateView(APIView):
+    """POST /api/v1/coupons/validate/ — validate coupon against user's current cart"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        code = (request.data.get('code') or '').strip().upper()
+        if not code:
+            return Response({'success': False, 'message': 'Coupon code is required.'}, status=400)
+        try:
+            cart = Cart.objects.prefetch_related('items__variant').get(user=request.user)
+            subtotal = sum(item.variant.price_paise * item.quantity for item in cart.items.all())
+        except Cart.DoesNotExist:
+            subtotal = 0
+
+        coupon, discount_paise, err = _validate_coupon(code, subtotal)
+        if err:
+            return Response({'success': False, 'message': err}, status=400)
+
+        return Response({
+            'success': True,
+            'data': {
+                'code': coupon.code,
+                'description': coupon.description,
+                'discount_type': coupon.discount_type,
+                'discount_value': coupon.discount_value,
+                'discount_paise': discount_paise,
+            }
+        })
+
+
+class GatewayCheckoutView(APIView):
+    """POST /api/v1/checkout/gateway/ — configurable card/online payment gateway checkout"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        provider = getattr(settings, 'PAYMENT_GATEWAY_PROVIDER', '')
+        key_id = getattr(settings, 'PAYMENT_GATEWAY_KEY_ID', '')
+        key_secret = getattr(settings, 'PAYMENT_GATEWAY_KEY_SECRET', '')
+        if not (provider and key_id and key_secret):
+            return Response({
+                'success': False,
+                'configured': False,
+                'message': 'Online payment gateway is not configured on this server. Set PAYMENT_GATEWAY_PROVIDER, PAYMENT_GATEWAY_KEY_ID, and PAYMENT_GATEWAY_KEY_SECRET in environment variables.',
+            }, status=503)
+
+        serializer = GatewayCheckoutSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+
+        address = serializer._address
+        idempotency_key = serializer.validated_data.get('idempotency_key')
+        coupon_code = serializer.validated_data.get('coupon_code', '')
+
+        order, error = _create_order(
+            request, address, Order.PAYMENT_METHOD_GATEWAY, idempotency_key, coupon_code=coupon_code
+        )
+        if error:
+            return error
+
+        from apps.payments.models import Payment
+        payment = Payment.objects.create(
+            order=order,
+            payment_method=Order.PAYMENT_METHOD_GATEWAY,
+            amount_paise=order.total_paise,
+            status=Payment.STATUS_PENDING,
+        )
+
+        return Response({
+            'success': True,
+            'configured': True,
+            'provider': provider,
+            'key_id': key_id,
+            'order_id': order.id,
+            'order_number': order.order_number,
+            'payment_id': str(payment.id),
+            'amount_paise': order.total_paise,
+            'currency': order.currency,
         }, status=status.HTTP_201_CREATED)
 
 
@@ -410,8 +531,14 @@ class AdminOrderStatusUpdateView(APIView):
                 order.payment_status = new_payment_status
 
         tracking = data.get('tracking_number')
-        if tracking:
+        if tracking is not None:
             order.tracking_number = tracking
+        courier = data.get('courier_name')
+        if courier is not None:
+            order.courier_name = courier
+        tracking_url = data.get('tracking_url')
+        if tracking_url is not None:
+            order.tracking_url = tracking
 
         order.save()
 
@@ -476,3 +603,239 @@ class AdminOrderHistoryView(APIView):
         paginator.page_size = 20
         page = paginator.paginate_queryset(qs, request)
         return paginator.get_paginated_response(OrderSerializer(page, many=True).data)
+
+
+class CustomerOrderCancelView(APIView):
+    """POST /api/v1/orders/<int:pk>/cancel/ — customer cancels own pre-shipped order"""
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        try:
+            order = Order.objects.select_for_update().get(pk=pk, customer=request.user)
+        except Order.DoesNotExist:
+            return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if order.status not in (Order.STATUS_PLACED, Order.STATUS_CONFIRMED, Order.STATUS_PROCESSING):
+            return Response(
+                {'detail': f'Order in status {order.status} cannot be cancelled.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reason = (request.data.get('reason') or 'Cancelled by customer').strip()[:300]
+        old_status = order.status
+        order.status = Order.STATUS_CANCELLED
+        order.cancellation_reason = reason
+
+        # Release reserved inventory
+        for item in order.items.select_related('variant').all():
+            try:
+                inv = Inventory.objects.select_for_update().get(variant=item.variant)
+                inv.reserved_quantity = max(0, inv.reserved_quantity - item.quantity)
+                inv.save()
+                InventoryMovement.objects.create(
+                    inventory=inv,
+                    movement_type='RELEASE',
+                    quantity_change=item.quantity,
+                    quantity_before=inv.quantity,
+                    quantity_after=inv.quantity,
+                    reference=order.order_number,
+                    notes=reason,
+                    created_by=request.user,
+                )
+            except Inventory.DoesNotExist:
+                pass
+
+        # If already paid online, mark for refund
+        if order.payment_status == Order.PAYMENT_STATUS_PAID:
+            order.payment_status = Order.PAYMENT_STATUS_REFUNDED
+            if hasattr(order, 'payment'):
+                from apps.payments.models import Payment, PaymentEvent
+                order.payment.status = Payment.STATUS_REFUNDED
+                order.payment.save()
+                PaymentEvent.objects.create(
+                    payment=order.payment,
+                    event_type='REFUNDED',
+                    payload={'reason': reason},
+                    notes=f'Auto-refund on customer cancellation: {reason}',
+                    created_by=request.user,
+                )
+        elif order.payment_status == Order.PAYMENT_STATUS_PENDING:
+            order.payment_status = Order.PAYMENT_STATUS_CANCELLED
+
+        order.save()
+        OrderStatusHistory.objects.create(
+            order=order,
+            from_status=old_status,
+            to_status=order.status,
+            payment_status=order.payment_status,
+            notes=reason,
+            changed_by=request.user,
+        )
+        return Response({'success': True, 'data': OrderSerializer(order).data})
+
+
+class CustomerOrderReturnView(APIView):
+    """POST /api/v1/orders/<int:pk>/return/ — customer requests return on delivered order"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        try:
+            order = Order.objects.get(pk=pk, customer=request.user)
+        except Order.DoesNotExist:
+            return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if order.status != Order.STATUS_DELIVERED:
+            return Response(
+                {'detail': 'Returns can only be requested for delivered orders.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if order.return_status != Order.RETURN_NONE:
+            return Response(
+                {'detail': f'Return already {order.return_status.lower()}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reason = (request.data.get('reason') or '').strip()[:300]
+        if not reason:
+            return Response({'detail': 'Please provide a return reason.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        order.return_status = Order.RETURN_REQUESTED
+        order.return_reason = reason
+        order.save(update_fields=['return_status', 'return_reason', 'updated_at'])
+
+        OrderStatusHistory.objects.create(
+            order=order,
+            from_status=order.status,
+            to_status=order.status,
+            payment_status=order.payment_status,
+            notes=f'Return requested: {reason}',
+            changed_by=request.user,
+        )
+        return Response({'success': True, 'data': OrderSerializer(order).data})
+
+
+class CustomerOrderTrackingView(APIView):
+    """GET /api/v1/orders/<int:pk>/tracking/ — shipment timeline & configurable courier tracking"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        try:
+            order = (
+                Order.objects
+                .prefetch_related('status_history')
+                .get(pk=pk, customer=request.user)
+            )
+        except Order.DoesNotExist:
+            return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        courier_url = getattr(settings, 'COURIER_API_URL', '')
+        courier_key = getattr(settings, 'COURIER_API_KEY', '')
+        courier_configured = bool(courier_url and courier_key and order.tracking_number)
+
+        return Response({
+            'order_number': order.order_number,
+            'status': order.status,
+            'tracking_number': order.tracking_number,
+            'courier_name': order.courier_name,
+            'tracking_url': order.tracking_url,
+            'return_status': order.return_status,
+            'courier_integration_configured': courier_configured,
+            'timeline': [
+                {
+                    'from_status': h.from_status,
+                    'to_status': h.to_status,
+                    'notes': h.notes,
+                    'created_at': h.created_at,
+                }
+                for h in order.status_history.all()
+            ],
+        })
+
+
+class AdminOrderReturnActionView(APIView):
+    """PATCH /api/v1/admin/orders/<int:pk>/return/ — approve/reject/complete return"""
+    permission_classes = [IsAdminOrStaff]
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        try:
+            order = Order.objects.select_for_update().get(pk=pk)
+        except Order.DoesNotExist:
+            return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        action = (request.data.get('return_status') or '').upper()
+        if action not in (Order.RETURN_APPROVED, Order.RETURN_REJECTED, Order.RETURN_COMPLETED):
+            return Response({'detail': 'Invalid return_status.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        old_status = order.status
+        order.return_status = action
+        if action == Order.RETURN_COMPLETED:
+            order.status = Order.STATUS_RETURNED
+            # Restock returned items
+            for item in order.items.select_related('variant').all():
+                try:
+                    inv = Inventory.objects.select_for_update().get(variant=item.variant)
+                    old_qty = inv.quantity
+                    inv.quantity += item.quantity
+                    inv.save()
+                    InventoryMovement.objects.create(
+                        inventory=inv,
+                        movement_type='RETURN',
+                        quantity_change=item.quantity,
+                        quantity_before=old_qty,
+                        quantity_after=inv.quantity,
+                        reference=order.order_number,
+                        created_by=request.user,
+                    )
+                except Inventory.DoesNotExist:
+                    pass
+        order.save()
+
+        OrderStatusHistory.objects.create(
+            order=order,
+            from_status=old_status,
+            to_status=order.status,
+            payment_status=order.payment_status,
+            notes=f'Return marked {action}',
+            changed_by=request.user,
+        )
+        return Response({'success': True, 'data': OrderSerializer(order).data})
+
+
+class AdminCouponListCreateView(APIView):
+    """GET / POST /api/v1/admin/coupons/"""
+    permission_classes = [IsAdminOrStaff]
+
+    def get(self, request):
+        coupons = Coupon.objects.all().order_by('-created_at')
+        return Response({'results': CouponSerializer(coupons, many=True).data})
+
+    def post(self, request):
+        serializer = CouponSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        coupon = serializer.save()
+        return Response(CouponSerializer(coupon).data, status=status.HTTP_201_CREATED)
+
+
+class AdminCouponDetailView(APIView):
+    """PATCH / DELETE /api/v1/admin/coupons/<int:pk>/"""
+    permission_classes = [IsAdminOrStaff]
+
+    def patch(self, request, pk):
+        try:
+            coupon = Coupon.objects.get(pk=pk)
+        except Coupon.DoesNotExist:
+            return Response({'detail': 'Coupon not found.'}, status=status.HTTP_404_NOT_FOUND)
+        serializer = CouponSerializer(coupon, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        try:
+            coupon = Coupon.objects.get(pk=pk)
+        except Coupon.DoesNotExist:
+            return Response({'detail': 'Coupon not found.'}, status=status.HTTP_404_NOT_FOUND)
+        coupon.delete()
+        return Response({'success': True, 'message': 'Coupon deleted.'})

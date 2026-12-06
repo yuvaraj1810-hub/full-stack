@@ -49,10 +49,12 @@ class Order(models.Model):
     # Payment method
     PAYMENT_METHOD_COD = 'COD'
     PAYMENT_METHOD_UPI = 'UPI'
+    PAYMENT_METHOD_GATEWAY = 'GATEWAY'
 
     PAYMENT_METHOD_CHOICES = [
         (PAYMENT_METHOD_COD, 'Cash on Delivery'),
         (PAYMENT_METHOD_UPI, 'UPI'),
+        (PAYMENT_METHOD_GATEWAY, 'Card / Online Gateway'),
     ]
 
     # Valid transitions
@@ -93,8 +95,27 @@ class Order(models.Model):
     # Order status
     status = models.CharField(max_length=30, choices=ORDER_STATUS_CHOICES, default=STATUS_PLACED)
 
-    # Tracking
+    # Tracking & Returns
+    RETURN_NONE = 'NONE'
+    RETURN_REQUESTED = 'REQUESTED'
+    RETURN_APPROVED = 'APPROVED'
+    RETURN_REJECTED = 'REJECTED'
+    RETURN_COMPLETED = 'COMPLETED'
+    RETURN_STATUS_CHOICES = [
+        (RETURN_NONE, 'None'),
+        (RETURN_REQUESTED, 'Requested'),
+        (RETURN_APPROVED, 'Approved'),
+        (RETURN_REJECTED, 'Rejected'),
+        (RETURN_COMPLETED, 'Completed'),
+    ]
+
+    coupon_code = models.CharField(max_length=40, blank=True)
     tracking_number = models.CharField(max_length=100, blank=True)
+    courier_name = models.CharField(max_length=100, blank=True)
+    tracking_url = models.URLField(max_length=500, blank=True)
+    cancellation_reason = models.CharField(max_length=300, blank=True)
+    return_status = models.CharField(max_length=20, choices=RETURN_STATUS_CHOICES, default=RETURN_NONE)
+    return_reason = models.CharField(max_length=300, blank=True)
     notes = models.TextField(blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -136,7 +157,7 @@ class Order(models.Model):
 class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='items')
     variant = models.ForeignKey(
-        'products.ProductVariant', on_delete=models.PROTECT, related_name='order_items'
+        'products.ProductVariant', on_delete=models.SET_NULL, null=True, blank=True, related_name='order_items'
     )
     # Historical snapshots
     product_name = models.CharField(max_length=255)
@@ -172,3 +193,43 @@ class OrderStatusHistory(models.Model):
 
     def __str__(self):
         return f"{self.order.order_number}: {self.from_status} → {self.to_status}"
+
+
+class Coupon(models.Model):
+    DISCOUNT_PERCENT = 'PERCENT'
+    DISCOUNT_FLAT = 'FLAT'
+    DISCOUNT_TYPE_CHOICES = [
+        (DISCOUNT_PERCENT, 'Percentage'),
+        (DISCOUNT_FLAT, 'Flat (paise)'),
+    ]
+
+    code = models.CharField(max_length=40, unique=True, db_index=True)
+    description = models.CharField(max_length=200, blank=True)
+    discount_type = models.CharField(max_length=15, choices=DISCOUNT_TYPE_CHOICES, default=DISCOUNT_PERCENT)
+    discount_value = models.PositiveIntegerField(help_text='Percentage (1-90) or flat amount in paise')
+    min_order_paise = models.PositiveIntegerField(default=0)
+    max_discount_paise = models.PositiveIntegerField(null=True, blank=True)
+    usage_limit = models.PositiveIntegerField(null=True, blank=True)
+    used_count = models.PositiveIntegerField(default=0)
+    valid_from = models.DateTimeField(null=True, blank=True)
+    valid_until = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'orders_coupon'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.code
+
+    def calculate_discount_paise(self, subtotal_paise: int) -> int:
+        if subtotal_paise <= 0 or subtotal_paise < self.min_order_paise:
+            return 0
+        if self.discount_type == self.DISCOUNT_PERCENT:
+            disc = int(subtotal_paise * min(self.discount_value, 90) / 100)
+        else:
+            disc = min(self.discount_value, subtotal_paise)
+        if self.max_discount_paise is not None:
+            disc = min(disc, self.max_discount_paise)
+        return max(0, min(disc, subtotal_paise))

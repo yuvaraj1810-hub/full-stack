@@ -66,6 +66,11 @@ export default function CheckoutPage() {
   const [completedOrder, setCompletedOrder] = useState<any | null>(null)
   const [failedReason, setFailedReason] = useState<string | null>(null)
 
+  // Coupon state
+  const [couponInput, setCouponInput] = useState('')
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount_paise: number } | null>(null)
+  const [applyingCoupon, setApplyingCoupon] = useState(false)
+
   // Fetch Cart & Addresses
   useEffect(() => {
     if (!isAuthenticated) {
@@ -99,7 +104,32 @@ export default function CheckoutPage() {
   const freeShippingThresholdPaise = 49900
   const shippingPaise = subtotalPaise === 0 || subtotalPaise >= freeShippingThresholdPaise ? 0 : 4900
   const taxPaise = Math.round(subtotalPaise * 0.18)
-  const grandTotalPaise = subtotalPaise + shippingPaise + taxPaise
+  const discountPaise = appliedCoupon ? Math.min(appliedCoupon.discount_paise, subtotalPaise) : 0
+  const grandTotalPaise = Math.max(0, subtotalPaise + shippingPaise + taxPaise - discountPaise)
+
+  const handleApplyCoupon = async () => {
+    const code = couponInput.trim().toUpperCase()
+    if (!code) {
+      toast.error('Please enter a coupon code.')
+      return
+    }
+    try {
+      setApplyingCoupon(true)
+      const res = await api.post('/coupons/validate/', { code })
+      if (res.data?.success && res.data?.data) {
+        setAppliedCoupon({
+          code: res.data.data.code,
+          discount_paise: res.data.data.discount_paise,
+        })
+        toast.success(`Coupon ${res.data.data.code} applied!`)
+      }
+    } catch (err: any) {
+      setAppliedCoupon(null)
+      toast.error(err.response?.data?.message || 'Invalid coupon code')
+    } finally {
+      setApplyingCoupon(false)
+    }
+  }
 
   // Add Address Handler
   const handleSaveAddress = async (e: React.FormEvent) => {
@@ -155,6 +185,7 @@ export default function CheckoutPage() {
         const res = await api.post('/checkout/cod/', {
           shipping_address_id: selectedAddressId,
           payment_method: 'COD',
+          coupon_code: appliedCoupon?.code || '',
         })
 
         if (res.data.success) {
@@ -182,6 +213,7 @@ export default function CheckoutPage() {
         const res = await api.post('/checkout/upi/', {
           shipping_address_id: selectedAddressId,
           payment_method: 'UPI',
+          coupon_code: appliedCoupon?.code || '',
         })
 
         if (res.data.success) {
@@ -523,12 +555,59 @@ export default function CheckoutPage() {
                 ))}
               </div>
 
+              {/* Coupon Code */}
+              <div className="pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Coupon code"
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                    disabled={Boolean(appliedCoupon)}
+                    className="input-field text-xs py-2 flex-1"
+                  />
+                  {appliedCoupon ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppliedCoupon(null)
+                        setCouponInput('')
+                      }}
+                      className="btn-secondary text-xs py-2 px-3"
+                    >
+                      Remove
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={applyingCoupon || !couponInput.trim()}
+                      onClick={handleApplyCoupon}
+                      className="btn-secondary text-xs py-2 px-3"
+                    >
+                      {applyingCoupon ? '…' : 'Apply'}
+                    </button>
+                  )}
+                </div>
+                {appliedCoupon && (
+                  <p className="text-xs text-green-600 dark:text-green-400 font-semibold">
+                    Applied {appliedCoupon.code} (−{formatINR(discountPaise)})
+                  </p>
+                )}
+              </div>
+
               {/* Price Breakdown */}
               <div className="pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2.5 text-sm">
                 <div className="flex justify-between text-gray-600 dark:text-gray-400">
                   <span>Subtotal</span>
                   <span className="font-semibold text-gray-900 dark:text-white">{formatINR(subtotalPaise)}</span>
                 </div>
+
+                {discountPaise > 0 && (
+                  <div className="flex justify-between text-green-600 dark:text-green-400">
+                    <span>Coupon ({appliedCoupon?.code})</span>
+                    <span className="font-semibold">−{formatINR(discountPaise)}</span>
+                  </div>
+                )}
 
                 <div className="flex justify-between text-gray-600 dark:text-gray-400">
                   <span>Shipping</span>

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, FormEvent } from 'react'
 import { api, ACCESS_KEY, REFRESH_KEY, formatINR, getImageUrl } from './api'
 
-type Tab = 'overview' | 'products' | 'add-product' | 'categories' | 'inventory' | 'orders' | 'payments' | 'customers'
+type Tab = 'overview' | 'products' | 'add-product' | 'categories' | 'inventory' | 'orders' | 'payments' | 'coupons' | 'customers'
 
 interface User {
   id: number
@@ -62,7 +62,15 @@ export default function App() {
   const [orders, setOrders] = useState<any[]>([])
   const [payments, setPayments] = useState<any[]>([])
   const [customers, setCustomers] = useState<any[]>([])
+  const [coupons, setCoupons] = useState<any[]>([])
   const [search, setSearch] = useState('')
+
+  // Coupon form
+  const [cpCode, setCpCode] = useState('')
+  const [cpType, setCpType] = useState<'PERCENT' | 'FLAT'>('PERCENT')
+  const [cpValue, setCpValue] = useState('10')
+  const [cpMinInr, setCpMinInr] = useState('0')
+  const [savingCoupon, setSavingCoupon] = useState(false)
 
   // Add Product form
   const [pName, setPName] = useState('')
@@ -79,6 +87,7 @@ export default function App() {
   const [cName, setCName] = useState('')
   const [cDesc, setCDesc] = useState('')
   const [savingCat, setSavingCat] = useState(false)
+  const [customStockInputs, setCustomStockInputs] = useState<Record<number, string>>({})
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -105,13 +114,14 @@ export default function App() {
 
   const loadAllData = async () => {
     try {
-      const [dashRes, prodRes, catRes, ordRes, payRes, custRes] = await Promise.all([
+      const [dashRes, prodRes, catRes, ordRes, payRes, custRes, cpRes] = await Promise.all([
         api.get('/admin/dashboard/').catch(() => null),
         api.get('/admin/products/').catch(() => null),
         api.get('/admin/categories/').catch(() => null),
         api.get('/admin/orders/').catch(() => null),
         api.get('/admin/payments/').catch(() => null),
         api.get('/admin/customers/').catch(() => null),
+        api.get('/admin/coupons/').catch(() => null),
       ])
       if (dashRes?.data?.data) setDashboard(dashRes.data.data)
       if (prodRes?.data?.results) setProducts(prodRes.data.results)
@@ -124,6 +134,7 @@ export default function App() {
       if (ordRes?.data?.results) setOrders(ordRes.data.results)
       if (payRes?.data?.results) setPayments(payRes.data.results)
       if (custRes?.data?.results) setCustomers(custRes.data.results)
+      if (cpRes?.data?.results) setCoupons(cpRes.data.results)
     } catch {
       // handled per endpoint
     }
@@ -277,11 +288,22 @@ export default function App() {
     }
   }
 
+  const handleToggleProductActive = async (product: Product) => {
+    const nextActive = !product.is_active
+    try {
+      await api.patch(`/admin/products/${product.id}/`, { is_active: nextActive })
+      showMsg('ok', `"${product.name}" marked ${nextActive ? 'Active' : 'Inactive'}.`)
+      await loadAllData()
+    } catch (err: any) {
+      showMsg('err', err.response?.data?.message || 'Failed to update product status.')
+    }
+  }
+
   const handleDeleteProduct = async (product: Product) => {
-    if (!confirm(`Delete or deactivate "${product.name}"?`)) return
+    if (!confirm(`Permanently delete "${product.name}"? This cannot be undone.`)) return
     try {
       const res = await api.delete(`/admin/products/${product.id}/`)
-      showMsg('ok', res.data?.message || 'Product removed.')
+      showMsg('ok', res.data?.message || 'Product permanently deleted.')
       await loadAllData()
     } catch {
       showMsg('err', 'Failed to delete product.')
@@ -339,6 +361,27 @@ export default function App() {
     }
   }
 
+  const handleCustomStock = async (variantId: number, currentQty: number, mode: 'add' | 'set') => {
+    const raw = (customStockInputs[variantId] || '').trim()
+    const parsed = Number(raw)
+    if (!raw || !Number.isInteger(parsed) || parsed < 0 || (mode === 'add' && parsed === 0)) {
+      showMsg('err', 'Enter a valid whole number for custom stock.')
+      return
+    }
+    const newQty = mode === 'add' ? currentQty + parsed : parsed
+    try {
+      await api.patch(`/admin/inventory/${variantId}/adjust/`, {
+        quantity: newQty,
+        notes: mode === 'add' ? `Added +${parsed} via Admin Portal` : `Set to ${parsed} via Admin Portal`,
+      })
+      setCustomStockInputs((prev) => ({ ...prev, [variantId]: '' }))
+      showMsg('ok', `Stock updated to ${newQty}.`)
+      await loadAllData()
+    } catch (err: any) {
+      showMsg('err', err.response?.data?.detail || err.response?.data?.message || 'Stock adjustment failed.')
+    }
+  }
+
   const handleOrderStatus = async (orderId: number, statusVal: string) => {
     try {
       await api.patch(`/admin/orders/${orderId}/status/`, { status: statusVal })
@@ -356,6 +399,87 @@ export default function App() {
       await loadAllData()
     } catch {
       showMsg('err', 'Failed to collect COD.')
+    }
+  }
+
+  const handleRefundPayment = async (paymentId: string) => {
+    const reason = prompt('Refund reason (optional):') ?? ''
+    try {
+      await api.post(`/admin/payments/${paymentId}/refund/`, { reason })
+      showMsg('ok', 'Payment marked as refunded.')
+      await loadAllData()
+    } catch (err: any) {
+      showMsg('err', err.response?.data?.message || 'Failed to refund payment.')
+    }
+  }
+
+  const handleUpdateTracking = async (orderId: number, currentTracking: string, currentCourier: string) => {
+    const tracking = prompt('Tracking number:', currentTracking || '')
+    if (tracking === null) return
+    const courier = prompt('Courier name:', currentCourier || '')
+    if (courier === null) return
+    try {
+      await api.patch(`/admin/orders/${orderId}/status/`, {
+        tracking_number: tracking.trim(),
+        courier_name: courier.trim(),
+      })
+      showMsg('ok', 'Shipping tracking updated.')
+      await loadAllData()
+    } catch {
+      showMsg('err', 'Failed to update tracking.')
+    }
+  }
+
+  const handleReturnAction = async (orderId: number, returnStatus: 'APPROVED' | 'REJECTED' | 'COMPLETED') => {
+    try {
+      await api.patch(`/admin/orders/${orderId}/return/`, { return_status: returnStatus })
+      showMsg('ok', `Return marked ${returnStatus}.`)
+      await loadAllData()
+    } catch {
+      showMsg('err', 'Failed to update return status.')
+    }
+  }
+
+  const handleCreateCoupon = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!cpCode.trim()) return
+    setSavingCoupon(true)
+    try {
+      const valueNum = cpType === 'FLAT' ? Math.round(Number(cpValue) * 100) : Math.round(Number(cpValue))
+      await api.post('/admin/coupons/', {
+        code: cpCode.trim().toUpperCase(),
+        discount_type: cpType,
+        discount_value: valueNum,
+        min_order_paise: Math.round(Number(cpMinInr || 0) * 100),
+        is_active: true,
+      })
+      showMsg('ok', `Coupon "${cpCode.trim().toUpperCase()}" created!`)
+      setCpCode('')
+      await loadAllData()
+    } catch (err: any) {
+      showMsg('err', err.response?.data?.code?.[0] || err.response?.data?.detail || 'Failed to create coupon.')
+    } finally {
+      setSavingCoupon(false)
+    }
+  }
+
+  const handleToggleCoupon = async (cp: any) => {
+    try {
+      await api.patch(`/admin/coupons/${cp.id}/`, { is_active: !cp.is_active })
+      await loadAllData()
+    } catch {
+      showMsg('err', 'Failed to update coupon.')
+    }
+  }
+
+  const handleDeleteCoupon = async (cp: any) => {
+    if (!confirm(`Delete coupon "${cp.code}"?`)) return
+    try {
+      await api.delete(`/admin/coupons/${cp.id}/`)
+      showMsg('ok', 'Coupon deleted.')
+      await loadAllData()
+    } catch {
+      showMsg('err', 'Failed to delete coupon.')
     }
   }
 
@@ -447,6 +571,7 @@ export default function App() {
     { id: 'inventory', label: 'Inventory' },
     { id: 'orders', label: 'Orders' },
     { id: 'payments', label: 'Payments' },
+    { id: 'coupons', label: 'Coupons' },
     { id: 'customers', label: 'Customers' },
   ]
 
@@ -542,6 +667,48 @@ export default function App() {
                     </article>
                   </div>
 
+                  {/* Low-Stock Alerts & Sales Analytics */}
+                  {(dashboard.low_stock_items?.length > 0 || dashboard.analytics?.top_products?.length > 0) && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {dashboard.low_stock_items?.length > 0 && (
+                        <section className="panel space-y-3 border-amber-500/40">
+                          <h2 className="text-lg font-bold text-amber-600 dark:text-amber-400">
+                            Low-stock alerts ({dashboard.low_stock_items.length})
+                          </h2>
+                          <div className="space-y-2 text-sm">
+                            {dashboard.low_stock_items.map((item: any) => (
+                              <div key={item.variant_id} className="flex items-center justify-between border-b border-[var(--cm-line)] pb-1.5 last:border-b-0">
+                                <div>
+                                  <span className="font-semibold">{item.product_name}</span>
+                                  <span className="ml-2 font-mono text-xs text-[var(--cm-muted)]">{item.sku}</span>
+                                </div>
+                                <span className="badge text-amber-600 dark:text-amber-300">
+                                  {item.available_quantity} left
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                      {dashboard.analytics?.top_products?.length > 0 && (
+                        <section className="panel space-y-3">
+                          <h2 className="text-lg font-bold">Top selling products</h2>
+                          <div className="space-y-2 text-sm">
+                            {dashboard.analytics.top_products.map((tp: any) => (
+                              <div key={tp.sku} className="flex items-center justify-between border-b border-[var(--cm-line)] pb-1.5 last:border-b-0">
+                                <div>
+                                  <span className="font-semibold">{tp.product_name}</span>
+                                  <span className="ml-2 font-mono text-xs text-[var(--cm-muted)]">{tp.sku}</span>
+                                </div>
+                                <span className="font-semibold">{tp.units_sold} sold · {formatINR(tp.revenue_paise)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  )}
+
                   <section className="panel space-y-3">
                     <h2 className="text-lg font-bold">Recent orders</h2>
                     <div className="overflow-x-auto">
@@ -623,7 +790,15 @@ export default function App() {
                               )}
                               <div>
                                 <div className="font-semibold">{p.name}</div>
-                                <div className="text-xs text-[var(--cm-muted)]">{p.is_active ? 'Active' : 'Inactive'}</div>
+                                <span
+                                  className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                    p.is_active
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {p.is_active ? 'Active' : 'Inactive'}
+                                </span>
                               </div>
                             </div>
                           </td>
@@ -646,9 +821,26 @@ export default function App() {
                             </label>
                           </td>
                           <td className="py-3 px-2">
-                            <button type="button" onClick={() => handleDeleteProduct(p)} className="text-xs text-red-500 hover:underline cursor-pointer">
-                              Delete
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleProductActive(p)}
+                                className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                                  p.is_active
+                                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
+                                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
+                                }`}
+                              >
+                                {p.is_active ? 'Inactive' : 'Activate'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProduct(p)}
+                                className="px-2.5 py-1 rounded-md text-xs font-semibold border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 transition-colors cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -794,10 +986,36 @@ export default function App() {
                           <td className="py-3 px-2 font-semibold">{p.name}</td>
                           <td className="py-3 px-2 font-mono text-xs">{v.sku}</td>
                           <td className="py-3 px-2 font-bold">{v.inventory?.available_quantity ?? v.stock_quantity ?? 0}</td>
-                          <td className="py-3 px-2 flex gap-2">
-                            <button type="button" onClick={() => handleAdjustStock(v.id, qty, 5)} className="btn-secondary text-xs py-1 px-2.5">+5</button>
-                            <button type="button" onClick={() => handleAdjustStock(v.id, qty, 1)} className="btn-secondary text-xs py-1 px-2.5">+1</button>
-                            <button type="button" onClick={() => handleAdjustStock(v.id, qty, -1)} className="btn-secondary text-xs py-1 px-2.5">-1</button>
+                          <td className="py-3 px-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button type="button" onClick={() => handleAdjustStock(v.id, qty, 5)} className="btn-secondary text-xs py-1 px-2.5">+5</button>
+                              <button type="button" onClick={() => handleAdjustStock(v.id, qty, 1)} className="btn-secondary text-xs py-1 px-2.5">+1</button>
+                              <button type="button" onClick={() => handleAdjustStock(v.id, qty, -1)} className="btn-secondary text-xs py-1 px-2.5">-1</button>
+                              <div className="flex items-center gap-1.5 pl-2 border-l border-[var(--cm-line)]">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  placeholder="Custom"
+                                  value={customStockInputs[v.id] ?? ''}
+                                  onChange={(e) => setCustomStockInputs((prev) => ({ ...prev, [v.id]: e.target.value }))}
+                                  className="input-field w-20 text-xs py-1 px-2"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleCustomStock(v.id, qty, 'add')}
+                                  className="btn-primary text-xs py-1 px-2.5"
+                                >
+                                  + Add
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCustomStock(v.id, qty, 'set')}
+                                  className="btn-secondary text-xs py-1 px-2.5"
+                                >
+                                  Set
+                                </button>
+                              </div>
+                            </div>
                           </td>
                         </tr>
                         )
@@ -822,6 +1040,7 @@ export default function App() {
                       <th className="py-2.5 px-2">Total</th>
                       <th className="py-2.5 px-2">Payment</th>
                       <th className="py-2.5 px-2">Status</th>
+                      <th className="py-2.5 px-2">Tracking / Return</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -842,10 +1061,38 @@ export default function App() {
                             ))}
                           </select>
                         </td>
+                        <td className="py-3 px-2 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-mono text-[var(--cm-muted)]">
+                              {o.tracking_number ? `${o.courier_name ? o.courier_name + ': ' : ''}${o.tracking_number}` : 'No tracking'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateTracking(o.id, o.tracking_number || '', o.courier_name || '')}
+                              className="text-xs text-[var(--cm-link)] hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                          </div>
+                          {o.return_status && o.return_status !== 'NONE' && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="badge text-[10px]">Return: {o.return_status}</span>
+                              {o.return_status === 'REQUESTED' && (
+                                <>
+                                  <button type="button" onClick={() => handleReturnAction(o.id, 'APPROVED')} className="text-[11px] text-green-600 hover:underline cursor-pointer">Approve</button>
+                                  <button type="button" onClick={() => handleReturnAction(o.id, 'REJECTED')} className="text-[11px] text-red-500 hover:underline cursor-pointer">Reject</button>
+                                </>
+                              )}
+                              {o.return_status === 'APPROVED' && (
+                                <button type="button" onClick={() => handleReturnAction(o.id, 'COMPLETED')} className="text-[11px] text-[var(--cm-link)] hover:underline cursor-pointer">Complete</button>
+                              )}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                     {orders.length === 0 && (
-                      <tr><td colSpan={5} className="py-4 text-[var(--cm-muted)]">No orders found.</td></tr>
+                      <tr><td colSpan={6} className="py-4 text-[var(--cm-muted)]">No orders found.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -875,10 +1122,15 @@ export default function App() {
                         <td className="py-3 px-2">{pay.payment_method}</td>
                         <td className="py-3 px-2 font-semibold">{formatINR(pay.amount_paise)}</td>
                         <td className="py-3 px-2"><span className="badge">{pay.status}</span></td>
-                        <td className="py-3 px-2">
+                        <td className="py-3 px-2 flex gap-2">
                           {pay.payment_method === 'COD' && pay.status === 'PENDING' && (
                             <button type="button" onClick={() => handleCollectCOD(pay.id)} className="btn-primary text-xs py-1 px-2.5">
                               Mark Collected
+                            </button>
+                          )}
+                          {(pay.status === 'PAID' || pay.status === 'COLLECTED') && (
+                            <button type="button" onClick={() => handleRefundPayment(pay.id)} className="btn-secondary text-xs py-1 px-2.5">
+                              Refund
                             </button>
                           )}
                         </td>
@@ -886,6 +1138,66 @@ export default function App() {
                     ))}
                     {payments.length === 0 && (
                       <tr><td colSpan={5} className="py-4 text-[var(--cm-muted)]">No payment records.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* COUPONS */}
+          {tab === 'coupons' && (
+            <div className="space-y-5">
+              <h1 className="text-2xl font-bold tracking-[-0.035em]">Coupons ({coupons.length})</h1>
+
+              <form onSubmit={handleCreateCoupon} className="panel max-w-2xl space-y-3">
+                <h2 className="text-lg font-bold">Create coupon</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <input required value={cpCode} onChange={(e) => setCpCode(e.target.value.toUpperCase())} placeholder="Code" className="input-field text-sm" />
+                  <select value={cpType} onChange={(e) => setCpType(e.target.value as 'PERCENT' | 'FLAT')} className="input-field text-sm">
+                    <option value="PERCENT">Percent (%)</option>
+                    <option value="FLAT">Flat (₹)</option>
+                  </select>
+                  <input type="number" min="1" required value={cpValue} onChange={(e) => setCpValue(e.target.value)} placeholder="Value" className="input-field text-sm" />
+                  <input type="number" min="0" value={cpMinInr} onChange={(e) => setCpMinInr(e.target.value)} placeholder="Min order (₹)" className="input-field text-sm" />
+                </div>
+                <button type="submit" disabled={savingCoupon} className="btn-primary text-sm">
+                  {savingCoupon ? 'Saving…' : '+ Create coupon'}
+                </button>
+              </form>
+
+              <div className="panel overflow-x-auto">
+                <table className="w-full text-left text-sm border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--cm-line)] text-[var(--cm-muted)]">
+                      <th className="py-2.5 px-2">Code</th>
+                      <th className="py-2.5 px-2">Discount</th>
+                      <th className="py-2.5 px-2">Min Order</th>
+                      <th className="py-2.5 px-2">Used</th>
+                      <th className="py-2.5 px-2">Status</th>
+                      <th className="py-2.5 px-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {coupons.map((cp) => (
+                      <tr key={cp.id} className="border-b border-[var(--cm-line)] last:border-b-0">
+                        <td className="py-3 px-2 font-mono font-bold">{cp.code}</td>
+                        <td className="py-3 px-2">{cp.discount_type === 'PERCENT' ? `${cp.discount_value}%` : formatINR(cp.discount_value)}</td>
+                        <td className="py-3 px-2">{formatINR(cp.min_order_paise)}</td>
+                        <td className="py-3 px-2">{cp.used_count}{cp.usage_limit ? ` / ${cp.usage_limit}` : ''}</td>
+                        <td className="py-3 px-2"><span className="badge">{cp.is_active ? 'Active' : 'Inactive'}</span></td>
+                        <td className="py-3 px-2 flex gap-3">
+                          <button type="button" onClick={() => handleToggleCoupon(cp)} className="text-xs text-[var(--cm-link)] hover:underline cursor-pointer">
+                            {cp.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                          <button type="button" onClick={() => handleDeleteCoupon(cp)} className="text-xs text-red-500 hover:underline cursor-pointer">
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {coupons.length === 0 && (
+                      <tr><td colSpan={6} className="py-4 text-[var(--cm-muted)]">No coupons created yet.</td></tr>
                     )}
                   </tbody>
                 </table>

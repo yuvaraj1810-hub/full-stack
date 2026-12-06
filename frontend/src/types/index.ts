@@ -82,8 +82,27 @@ export interface Product {
   images: ProductImage[]
   min_price: number | null
   primary_image: ProductImage | null
+  average_rating?: number
+  review_count?: number
   created_at: string
   updated_at: string
+}
+
+export interface ProductReview {
+  id: number
+  rating: number
+  title: string
+  comment: string
+  is_verified_purchase: boolean
+  user_name: string
+  created_at: string
+  updated_at: string
+}
+
+export interface WishlistItem {
+  id: number
+  product: Product
+  created_at: string
 }
 
 export interface CartItem {
@@ -137,10 +156,16 @@ export interface Order {
   discount_paise: number
   total_paise: number
   currency: string
-  payment_method: 'COD' | 'UPI'
+  payment_method: 'COD' | 'UPI' | 'GATEWAY'
   payment_status: 'PENDING' | 'PAID' | 'COLLECTED' | 'FAILED' | 'REFUNDED' | 'CANCELLED'
   status: 'PLACED' | 'CONFIRMED' | 'PROCESSING' | 'SHIPPED' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED' | 'RETURNED'
   tracking_number: string
+  courier_name?: string
+  tracking_url?: string
+  coupon_code?: string
+  cancellation_reason?: string
+  return_reason?: string
+  return_status?: 'NONE' | 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'COMPLETED'
   notes: string
   items: OrderItem[]
   status_history: OrderStatusHistory[]

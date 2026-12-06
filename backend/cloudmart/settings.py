@@ -209,6 +209,16 @@ DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='noreply@cloudmart.loc
 # Disable dev-only payment simulator in production
 UPI_DEV_SIMULATOR_ENABLED = IS_DEVELOPMENT
 
+# Configurable Payment Gateway (set via environment variables; never hardcoded)
+PAYMENT_GATEWAY_PROVIDER = config('PAYMENT_GATEWAY_PROVIDER', default='')
+PAYMENT_GATEWAY_KEY_ID = config('PAYMENT_GATEWAY_KEY_ID', default='')
+PAYMENT_GATEWAY_KEY_SECRET = config('PAYMENT_GATEWAY_KEY_SECRET', default='')
+PAYMENT_GATEWAY_WEBHOOK_SECRET = config('PAYMENT_GATEWAY_WEBHOOK_SECRET', default='')
+
+# Configurable Courier Tracking Integration
+COURIER_API_URL = config('COURIER_API_URL', default='')
+COURIER_API_KEY = config('COURIER_API_KEY', default='')
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,

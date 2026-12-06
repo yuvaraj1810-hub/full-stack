@@ -2,6 +2,7 @@
 Product views — public endpoints and admin endpoints.
 """
 from django.db import transaction
+from django.db.models import Avg, Count, F, Min, Q
 from django.utils.text import slugify
 from django.utils.crypto import get_random_string
 from django_filters.rest_framework import DjangoFilterBackend
@@ -12,11 +13,15 @@ from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Category, Product, ProductVariant, ProductImage, Inventory, InventoryMovement
+from .models import (
+    Category, Product, ProductVariant, ProductImage,
+    Inventory, InventoryMovement, WishlistItem, ProductReview,
+)
 from .serializers import (
     CategorySerializer, PublicProductSerializer, ProductSerializer,
     AdminProductCreateSerializer, AdminProductUpdateSerializer,
     InventoryAdjustSerializer, InventoryMovementSerializer,
+    WishlistItemSerializer, ProductReviewSerializer,
 )
 
 
@@ -31,23 +36,64 @@ class IsAdminOrStaff(IsAdminUser):
 # ─── PUBLIC ENDPOINTS ─────────────────────────────────────────────────────────
 
 class PublicProductListView(generics.ListAPIView):
-    """GET /api/v1/products/ — public storefront catalog"""
+    """GET /api/v1/products/ — public storefront catalog with advanced filters & sorting"""
     serializer_class = PublicProductSerializer
     permission_classes = [AllowAny]
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_fields = ['category']
-    search_fields = ['name', 'description', 'variants__sku']
-    ordering_fields = ['created_at', 'name']
-    ordering = ['-created_at']
+    search_fields = ['name', 'description', 'category__name', 'variants__sku']
 
     def get_queryset(self):
-        return (
+        qs = (
             Product.objects
             .filter(is_active=True, variants__is_active=True)
             .select_related('category')
-            .prefetch_related('variants__inventory', 'images')
+            .prefetch_related('variants__inventory', 'images', 'reviews')
+            .annotate(
+                min_variant_price=Min('variants__price_paise', filter=Q(variants__is_active=True)),
+                avg_rating=Avg('reviews__rating'),
+                review_total=Count('reviews', distinct=True),
+            )
             .distinct()
         )
+        params = self.request.query_params
+        min_price = params.get('min_price_paise') or params.get('min_price')
+        max_price = params.get('max_price_paise') or params.get('max_price')
+        in_stock = params.get('in_stock')
+        min_rating = params.get('min_rating')
+        ordering = params.get('ordering', '-created_at')
+
+        if min_price and min_price.isdigit():
+            val = int(min_price)
+            if 'min_price' in params and 'min_price_paise' not in params:
+                val *= 100
+            qs = qs.filter(min_variant_price__gte=val)
+        if max_price and max_price.isdigit():
+            val = int(max_price)
+            if 'max_price' in params and 'max_price_paise' not in params:
+                val *= 100
+            qs = qs.filter(min_variant_price__lte=val)
+        if in_stock and in_stock.lower() == 'true':
+            qs = qs.filter(
+                variants__is_active=True,
+                variants__inventory__quantity__gt=F('variants__inventory__reserved_quantity'),
+            )
+        if min_rating:
+            try:
+                qs = qs.filter(avg_rating__gte=float(min_rating))
+            except ValueError:
+                pass
+
+        ordering_map = {
+            'price_asc': 'min_variant_price',
+            'price_desc': '-min_variant_price',
+            'rating': '-avg_rating',
+            'name': 'name',
+            'newest': '-created_at',
+            '-created_at': '-created_at',
+            'created_at': 'created_at',
+        }
+        return qs.order_by(ordering_map.get(ordering, '-created_at'))
 
 
 class PublicProductDetailView(generics.RetrieveAPIView):
@@ -259,6 +305,8 @@ class AdminProductDetailView(APIView):
         serializer = AdminProductUpdateSerializer(product, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        if 'is_active' in request.data:
+            product.variants.update(is_active=product.is_active)
         return Response({'success': True, 'message': 'Product updated', 'data': ProductSerializer(product, context={'request': request}).data})
 
     @transaction.atomic
@@ -266,17 +314,8 @@ class AdminProductDetailView(APIView):
         product = self._get_product(pk)
         if not product:
             return Response({'success': False, 'message': 'Product not found'}, status=404)
-        # Soft-delete if product has orders, hard-delete if not
-        from apps.orders.models import OrderItem
-        has_orders = OrderItem.objects.filter(variant__product=product).exists()
-        if has_orders:
-            product.is_active = False
-            product.variants.update(is_active=False)
-            product.save()
-            return Response({'success': True, 'message': 'Product deactivated (has associated orders)'})
-        else:
-            product.delete()
-            return Response({'success': True, 'message': 'Product deleted'})
+        product.delete()
+        return Response({'success': True, 'message': 'Product permanently deleted'})
 
 
 class AdminProductImageUploadView(APIView):
@@ -354,3 +393,92 @@ class AdminInventoryAdjustView(APIView):
                 'available_quantity': inventory.available_quantity,
             }
         })
+
+
+class WishlistListCreateView(APIView):
+    """GET / POST /api/v1/wishlist/"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        items = (
+            WishlistItem.objects
+            .filter(user=request.user, product__is_active=True)
+            .select_related('product__category')
+            .prefetch_related('product__variants__inventory', 'product__images', 'product__reviews')
+        )
+        return Response({'results': WishlistItemSerializer(items, many=True).data})
+
+    def post(self, request):
+        product_id = request.data.get('product_id')
+        try:
+            product = Product.objects.get(pk=product_id, is_active=True)
+        except (Product.DoesNotExist, ValueError, TypeError):
+            return Response({'detail': 'Product not found.'}, status=status.HTTP_404_NOT_FOUND)
+        item, created = WishlistItem.objects.get_or_create(user=request.user, product=product)
+        return Response(
+            WishlistItemSerializer(item).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class WishlistDeleteView(APIView):
+    """DELETE /api/v1/wishlist/<int:product_id>/"""
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, product_id):
+        deleted, _ = WishlistItem.objects.filter(user=request.user, product_id=product_id).delete()
+        if not deleted:
+            return Response({'detail': 'Wishlist item not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'success': True, 'message': 'Removed from wishlist.'})
+
+
+class ProductReviewListCreateView(APIView):
+    """GET / POST /api/v1/products/<slug:slug>/reviews/"""
+
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAuthenticated()]
+        return [AllowAny()]
+
+    def get(self, request, slug):
+        try:
+            product = Product.objects.get(slug=slug, is_active=True)
+        except Product.DoesNotExist:
+            return Response({'detail': 'Product not found.'}, status=status.HTTP_404_NOT_FOUND)
+        reviews = product.reviews.select_related('user').all()
+        agg = reviews.aggregate(avg=Avg('rating'), count=Count('id'))
+        return Response({
+            'average_rating': round(float(agg['avg']), 1) if agg['avg'] is not None else 0.0,
+            'review_count': agg['count'] or 0,
+            'results': ProductReviewSerializer(reviews, many=True).data,
+        })
+
+    def post(self, request, slug):
+        try:
+            product = Product.objects.get(slug=slug, is_active=True)
+        except Product.DoesNotExist:
+            return Response({'detail': 'Product not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = ProductReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        from apps.orders.models import OrderItem
+        verified = OrderItem.objects.filter(
+            order__customer=request.user,
+            variant__product=product,
+        ).exclude(order__status='CANCELLED').exists()
+
+        review, created = ProductReview.objects.update_or_create(
+            product=product,
+            user=request.user,
+            defaults={
+                'rating': serializer.validated_data['rating'],
+                'title': serializer.validated_data.get('title', '').strip(),
+                'comment': serializer.validated_data.get('comment', '').strip(),
+                'is_verified_purchase': verified,
+            },
+        )
+        return Response(
+            ProductReviewSerializer(review).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )

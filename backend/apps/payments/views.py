@@ -1,6 +1,8 @@
 """
 Payment views — dev UPI simulator, payment status, COD collection, admin payment list.
 """
+import hashlib
+import hmac
 from django.conf import settings
 from django.db import transaction
 from rest_framework import status
@@ -261,3 +263,120 @@ class AdminPaymentListView(APIView):
         } for p in page]
 
         return paginator.get_paginated_response(data)
+
+
+class PaymentGatewayVerifyView(APIView):
+    """
+    POST /api/v1/payments/gateway/verify/
+    Verifies HMAC-SHA256 gateway signature using configured PAYMENT_GATEWAY_KEY_SECRET.
+    """
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request):
+        secret = getattr(settings, 'PAYMENT_GATEWAY_KEY_SECRET', '')
+        if not secret:
+            return Response({'success': False, 'message': 'Payment gateway secret is not configured.'}, status=503)
+
+        payment_id = request.data.get('payment_id')
+        gateway_order_id = (request.data.get('gateway_order_id') or '').strip()
+        gateway_payment_id = (request.data.get('gateway_payment_id') or '').strip()
+        signature = (request.data.get('signature') or '').strip()
+
+        if not (payment_id and gateway_order_id and gateway_payment_id and signature):
+            return Response({'success': False, 'message': 'Missing gateway verification parameters.'}, status=400)
+
+        try:
+            payment = Payment.objects.select_related('order').get(pk=payment_id)
+        except Payment.DoesNotExist:
+            return Response({'success': False, 'message': 'Payment not found.'}, status=404)
+
+        if payment.order.customer_id != request.user.id:
+            return Response({'success': False, 'message': 'Not found.'}, status=404)
+
+        expected = hmac.new(
+            secret.encode('utf-8'),
+            f"{gateway_order_id}|{gateway_payment_id}".encode('utf-8'),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            return Response({'success': False, 'message': 'Invalid payment signature.'}, status=400)
+
+        order = Order.objects.select_for_update().get(pk=payment.order_id)
+        old_status = order.status
+        payment.status = Payment.STATUS_PAID
+        payment.provider_reference = gateway_payment_id
+        payment.save()
+
+        order.payment_status = Order.PAYMENT_STATUS_PAID
+        if order.status == Order.STATUS_PLACED:
+            order.status = Order.STATUS_CONFIRMED
+        order.save()
+
+        PaymentEvent.objects.create(
+            payment=payment,
+            event_type='SUCCESS',
+            payload={'gateway_order_id': gateway_order_id, 'gateway_payment_id': gateway_payment_id},
+            notes='Verified online gateway payment',
+            created_by=request.user,
+        )
+        OrderStatusHistory.objects.create(
+            order=order,
+            from_status=old_status,
+            to_status=order.status,
+            payment_status=order.payment_status,
+            notes=f'Online payment verified ({gateway_payment_id})',
+            changed_by=request.user,
+        )
+        return Response({
+            'success': True,
+            'message': 'Payment verified and order confirmed.',
+            'data': {'payment_id': str(payment.id), 'order_number': order.order_number, 'status': order.status},
+        })
+
+
+class AdminPaymentRefundView(APIView):
+    """POST /api/v1/admin/payments/<uuid:payment_id>/refund/ — staff refund action"""
+    permission_classes = [IsAdminOrStaff]
+
+    @transaction.atomic
+    def post(self, request, payment_id):
+        try:
+            payment = Payment.objects.select_related('order').get(pk=payment_id)
+        except Payment.DoesNotExist:
+            return Response({'success': False, 'message': 'Payment not found.'}, status=404)
+
+        if payment.status not in (Payment.STATUS_PAID, Payment.STATUS_COLLECTED):
+            return Response(
+                {'success': False, 'message': f'Cannot refund payment in status {payment.status}.'},
+                status=400,
+            )
+
+        reason = (request.data.get('reason') or 'Refunded by admin').strip()[:300]
+        payment.status = Payment.STATUS_REFUNDED
+        payment.save()
+
+        order = Order.objects.select_for_update().get(pk=payment.order_id)
+        order.payment_status = Order.PAYMENT_STATUS_REFUNDED
+        order.save()
+
+        PaymentEvent.objects.create(
+            payment=payment,
+            event_type='REFUNDED',
+            payload={'refunded_by': request.user.email, 'reason': reason},
+            notes=reason,
+            created_by=request.user,
+        )
+        OrderStatusHistory.objects.create(
+            order=order,
+            from_status=order.status,
+            to_status=order.status,
+            payment_status=Order.PAYMENT_STATUS_REFUNDED,
+            notes=f'Payment refunded by {request.user.email}: {reason}',
+            changed_by=request.user,
+        )
+        return Response({
+            'success': True,
+            'message': 'Payment marked as refunded.',
+            'data': {'payment_id': str(payment.id), 'status': payment.status},
+        })

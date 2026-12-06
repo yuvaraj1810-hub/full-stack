@@ -1,6 +1,10 @@
 from urllib.parse import urlparse
+from django.db.models import Avg
 from rest_framework import serializers
-from .models import Category, Product, ProductVariant, ProductImage, Inventory, InventoryMovement
+from .models import (
+    Category, Product, ProductVariant, ProductImage,
+    Inventory, InventoryMovement, WishlistItem, ProductReview,
+)
 
 
 class RelativeImageField(serializers.ImageField):
@@ -116,11 +120,53 @@ class PublicProductSerializer(serializers.ModelSerializer):
     images = ProductImageSerializer(many=True, read_only=True)
     min_price = serializers.ReadOnlyField()
     primary_image = ProductImageSerializer(read_only=True)
+    average_rating = serializers.SerializerMethodField()
+    review_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
         fields = ['id', 'name', 'slug', 'description', 'category', 'category_name',
-                  'variants', 'images', 'min_price', 'primary_image', 'is_active']
+                  'variants', 'images', 'min_price', 'primary_image', 'is_active',
+                  'average_rating', 'review_count']
+
+    def get_average_rating(self, obj):
+        val = getattr(obj, 'avg_rating', None)
+        if val is None:
+            val = obj.reviews.aggregate(avg=Avg('rating'))['avg']
+        return round(float(val), 1) if val is not None else 0.0
+
+    def get_review_count(self, obj):
+        val = getattr(obj, 'review_total', None)
+        if val is not None:
+            return int(val)
+        return obj.reviews.count()
+
+
+class ProductReviewSerializer(serializers.ModelSerializer):
+    user_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductReview
+        fields = ['id', 'rating', 'title', 'comment', 'is_verified_purchase', 'user_name', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'is_verified_purchase', 'user_name', 'created_at', 'updated_at']
+
+    def get_user_name(self, obj):
+        return obj.user.full_name
+
+    def validate_rating(self, value):
+        if value < 1 or value > 5:
+            raise serializers.ValidationError('Rating must be between 1 and 5.')
+        return value
+
+
+class WishlistItemSerializer(serializers.ModelSerializer):
+    product = PublicProductSerializer(read_only=True)
+    product_id = serializers.IntegerField(write_only=True)
+
+    class Meta:
+        model = WishlistItem
+        fields = ['id', 'product', 'product_id', 'created_at']
+        read_only_fields = ['id', 'product', 'created_at']
 
 
 class AdminProductCreateSerializer(serializers.Serializer):
