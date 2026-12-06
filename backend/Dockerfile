@@ -16,13 +16,16 @@ RUN pip install --no-cache-dir -r requirements.txt && \
 
 COPY . .
 
-RUN mkdir -p /app/staticfiles /app/media && \
+RUN sed -i 's/\r$//' /app/entrypoint.sh && \
+    chmod +x /app/entrypoint.sh && \
+    mkdir -p /app/staticfiles /app/media && \
     chown -R app:app /app
 
 USER app
 
 EXPOSE 8000
 
+ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["gunicorn", "cloudmart.wsgi:application", \
      "--bind", "0.0.0.0:8000", \
      "--workers", "2", \
